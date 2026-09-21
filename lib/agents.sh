@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-AGENT_CATEGORIES=(meta schema a11y content)
+AGENT_CATEGORIES=(meta schema a11y content aeo)
 
 init_agent_audit() {
   AGENT_AUDIT="$SEO_AUTOPILOT_HOME/logs/$SLUG/$SEO_RUN_DATE.agents.json"
@@ -20,7 +20,7 @@ init_agent_audit() {
         findings: 0,
         tasks: 0,
         deferred: 0,
-        tasks_by_category: {meta:0,schema:0,a11y:0,content:0}
+        tasks_by_category: {meta:0,schema:0,a11y:0,content:0,aeo:0}
       }
     }' > "$AGENT_AUDIT" || return 1
   chmod 600 "$AGENT_AUDIT"
@@ -76,7 +76,8 @@ _audit_set_summary() {
        meta: ([$plan[0].tasks[] | select(.category=="meta")] | length),
        schema: ([$plan[0].tasks[] | select(.category=="schema")] | length),
        a11y: ([$plan[0].tasks[] | select(.category=="a11y")] | length),
-       content: ([$plan[0].tasks[] | select(.category=="content")] | length)
+       content: ([$plan[0].tasks[] | select(.category=="content")] | length),
+       aeo: ([$plan[0].tasks[] | select(.category=="aeo")] | length)
      }' "$AGENT_AUDIT" > "$tmp" || {
        rm -f "$tmp"; return 1;
      }
@@ -297,7 +298,7 @@ run_planning_agent() {
   jq -e '.tasks | type == "array"' "$AGENT_OUTPUTS/plan.json" >/dev/null \
     || return 1
   _audit_set_agent plan "$AGENT_OUTPUTS/plan.json" || return 1
-  local findings tasks deferred meta schema a11y content
+  local findings tasks deferred meta schema a11y content aeo
   findings="$(jq '.findings | length' "$AGENT_OUTPUTS/findings.json")"
   tasks="$(jq '.tasks | length' "$AGENT_OUTPUTS/plan.json")"
   deferred="$(jq '(.deferred // []) | length' "$AGENT_OUTPUTS/plan.json")"
@@ -305,8 +306,9 @@ run_planning_agent() {
   schema="$(jq '[.tasks[] | select(.category=="schema")] | length' "$AGENT_OUTPUTS/plan.json")"
   a11y="$(jq '[.tasks[] | select(.category=="a11y")] | length' "$AGENT_OUTPUTS/plan.json")"
   content="$(jq '[.tasks[] | select(.category=="content")] | length' "$AGENT_OUTPUTS/plan.json")"
+  aeo="$(jq '[.tasks[] | select(.category=="aeo")] | length' "$AGENT_OUTPUTS/plan.json")"
   _audit_set_summary "$findings" "$tasks" "$deferred" || return 1
-  log_info "plan: $tasks task(s) · meta $meta · schema $schema · a11y $a11y · content $content · deferred $deferred"
+  log_info "plan: $tasks task(s) · meta $meta · schema $schema · a11y $a11y · content $content · aeo $aeo · deferred $deferred"
 }
 
 run_category_agents() {

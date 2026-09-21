@@ -59,7 +59,7 @@ log_banner "SEO Autopilot · $SLUG · $SEO_RUN_DATE"
 log_info "mode:   $MODE"
 log_info "repo:   $REPO_PATH"
 log_info "domain: $DOMAIN  →  Ubersuggest '$UBERSUGGEST_TARGET'"
-log_info "agents: research → plan → meta/schema/a11y/content → report → review"
+log_info "agents: research → plan → meta/schema/a11y/content/aeo → report → review"
 log_info "caps:   <= $MAX_FILES files · <= $MAX_NEW_PAGES new pages · <= $MAX_DIFF_LINES lines"
 
 restore_base() {

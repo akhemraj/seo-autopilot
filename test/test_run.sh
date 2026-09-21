@@ -62,6 +62,8 @@ elif [[ "$args" == *"seo-implement-a11y"* ]]; then
   echo '"'"'{"category":"a11y","changed":[],"skipped":[],"blocked":[],"summary":"none"}'"'"'
 elif [[ "$args" == *"seo-implement-content"* ]]; then
   echo '"'"'{"category":"content","changed":[],"skipped":[],"blocked":[],"summary":"none"}'"'"'
+elif [[ "$args" == *"seo-implement-aeo"* ]]; then
+  echo '"'"'{"category":"aeo","changed":[],"skipped":[],"blocked":[],"summary":"none"}'"'"'
 elif [[ "$args" == *"seo-report"* ]]; then
   mkdir -p tasks/seo/reports
   printf "# SEO report\n" > "tasks/seo/reports/$SEO_RUN_DATE.md"
@@ -113,6 +115,8 @@ else echo 'ok'; fi"
   assert_contains "$(mock_stdin claude)" \
     "TRUSTED EXACT PATH ALLOWLIST FOR meta" \
     "implementation agent receives an explicit category path allowlist"
+  assert_contains "$(mock_calls claude)" "seo-implement-aeo" \
+    "aeo specialist runs as the fifth category"
   research_call="$(head -1 "$MOCK_LOG/claude.log")"
   assert_not_contains "$research_call" "--safe-mode" \
     "research agent keeps its explicit Ubersuggest MCP server enabled"
@@ -135,6 +139,8 @@ else echo 'ok'; fi"
   run_log="$(find "$SEO_AUTOPILOT_HOME/logs/demo" -name '*.log' -print -quit)"
   assert_contains "$(cat "$run_log")" \
     "plan: 1 task(s)" "run log records planning counts"
+  assert_contains "$(cat "$run_log")" "· aeo 0 ·" \
+    "run log records the aeo task count"
   assert_eq "$(stat -f '%Lp' "$audit")" "600" "agent audit has mode 600"
 )
 
@@ -308,6 +314,7 @@ elif [[ "$args" == *"seo-implement-meta"* ]]; then echo change >> app/a.txt; ech
 elif [[ "$args" == *"seo-implement-schema"* ]]; then echo '"'"'{"category":"schema","changed":[],"skipped":[],"blocked":[]}'"'"'
 elif [[ "$args" == *"seo-implement-a11y"* ]]; then echo '"'"'{"category":"a11y","changed":[],"skipped":[],"blocked":[]}'"'"'
 elif [[ "$args" == *"seo-implement-content"* ]]; then echo '"'"'{"category":"content","changed":[],"skipped":[],"blocked":[]}'"'"'
+elif [[ "$args" == *"seo-implement-aeo"* ]]; then echo '"'"'{"category":"aeo","changed":[],"skipped":[],"blocked":[]}'"'"'
 elif [[ "$args" == *"seo-report"* ]]; then mkdir -p tasks/seo/reports; echo report > "tasks/seo/reports/$SEO_RUN_DATE.md"; echo '"'"'{"written":"report"}'"'"'
 elif [[ "$args" == *"seo-review"* ]]; then echo '"'"'{"approved":true}'"'"'
 elif [[ "$args" == *"seo-fix"* ]]; then echo '"'"'{"changed":[]}'"'"'; fi'
