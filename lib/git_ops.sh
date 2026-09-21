@@ -21,10 +21,18 @@ glob_to_regex() { # glob -> anchored ERE
 
 _in_repo() { cd "$REPO_PATH"; }
 
+# Guard rejections must survive into the run log, not just the terminal;
+# tests source this file without log.sh, so fall back to plain stderr there.
+_guard_err() {
+  if declare -F log_err >/dev/null 2>&1; then log_err "$*"; else printf '%s\n' "$*" >&2; fi
+}
+
+_run_report_path() { printf '%s' "tasks/seo/reports/$SEO_RUN_DATE.md"; }
+
 preflight_repo() {
   _in_repo
   if [[ -n "$($GIT status --porcelain)" ]]; then
-    echo "working tree not clean in $REPO_PATH — aborting" >&2; return 1
+    _guard_err "working tree not clean in $REPO_PATH — aborting"; return 1
   fi
   $GIT fetch --quiet
   $GIT checkout --quiet "$BASE_BRANCH"
@@ -51,7 +59,7 @@ changed_files() { _in_repo; $GIT diff --name-only "${BASE_BRANCH}...HEAD"; }
 assert_clean_worktree() {
   _in_repo
   if [[ -n "$($GIT status --porcelain)" ]]; then
-    echo "working tree became dirty after the edit/build step — refusing to build or publish uncommitted changes" >&2
+    _guard_err "working tree became dirty after the edit/build step — refusing to build or publish uncommitted changes"
     return 1
   fi
 }
@@ -71,7 +79,7 @@ scope_guard() {
     done
   done <<< "$files"
   if [[ ${#offend[@]} -gt 0 ]]; then
-    echo "scope_guard: changed files match EXCLUDE_GLOBS: ${offend[*]}" >&2; return 1
+    _guard_err "scope_guard: changed files match EXCLUDE_GLOBS: ${offend[*]}"; return 1
   fi
   # Dependency definitions are a non-configurable trust boundary. The
   # dependency preparation phase may use network access, so agents can never
@@ -89,7 +97,7 @@ scope_guard() {
     esac
   done <<< "$files"
   if [[ ${#dependency_files[@]} -gt 0 ]]; then
-    echo "scope_guard: dependency definitions are immutable: ${dependency_files[*]}" >&2
+    _guard_err "scope_guard: dependency definitions are immutable: ${dependency_files[*]}"
     return 1
   fi
   # positive scope: every changed file must be inside EDITABLE_GLOBS (the tool's own report is always allowed)
@@ -97,7 +105,7 @@ scope_guard() {
   local outside=() ok
   while IFS= read -r f; do
     [[ -z "$f" ]] && continue
-    [[ "$f" == "tasks/seo/reports/$SEO_RUN_DATE.md" ]] && continue
+    [[ "$f" == "$(_run_report_path)" ]] && continue
     ok=0
     for glob in "${eglobs[@]}"; do
       re="$(glob_to_regex "$glob")"
@@ -106,21 +114,23 @@ scope_guard() {
     [[ "$ok" -eq 0 ]] && outside+=("$f")
   done <<< "$files"
   if [[ ${#outside[@]} -gt 0 ]]; then
-    echo "scope_guard: changed files outside EDITABLE_GLOBS: ${outside[*]}" >&2; return 1
+    _guard_err "scope_guard: changed files outside EDITABLE_GLOBS: ${outside[*]}"; return 1
   fi
   # reject binary changes (not reviewable by line count; would evade MAX_DIFF_LINES)
   if $GIT diff --numstat "${BASE_BRANCH}...HEAD" | awk '$1=="-"||$2=="-"{b=1} END{exit !b}'; then
-    echo "scope_guard: binary file changes are not permitted" >&2; return 1
+    _guard_err "scope_guard: binary file changes are not permitted"; return 1
   fi
-  # file-count cap
-  local n; n="$(printf '%s\n' "$files" | grep -c . || true)"; n=${n:-0}
+  # Caps bound agent-written code. The run's own report is reviewed prose, not
+  # code, so it counts toward neither the file cap nor the diff-line cap.
+  local report; report="$(_run_report_path)"
+  local n; n="$(printf '%s\n' "$files" | grep -Fvx -- "$report" | grep -c . || true)"; n=${n:-0}
   if [[ "$n" -gt "$MAX_FILES" ]]; then
-    echo "scope_guard: $n files > MAX_FILES=$MAX_FILES" >&2; return 1
+    _guard_err "scope_guard: $n files > MAX_FILES=$MAX_FILES"; return 1
   fi
   # New Next.js route cap. Count added App Router page entrypoints plus added
   # Pages Router entries (excluding API and framework-reserved files).
   [[ "$MAX_NEW_PAGES" =~ ^[0-9]+$ ]] || {
-    echo "scope_guard: MAX_NEW_PAGES must be a non-negative integer" >&2; return 1
+    _guard_err "scope_guard: MAX_NEW_PAGES must be a non-negative integer"; return 1
   }
   local new_pages=0 base
   while IFS= read -r f; do
@@ -133,13 +143,14 @@ scope_guard() {
     fi
   done < <($GIT diff --diff-filter=A --name-only "${BASE_BRANCH}...HEAD")
   if [[ "$new_pages" -gt "$MAX_NEW_PAGES" ]]; then
-    echo "scope_guard: $new_pages new pages > MAX_NEW_PAGES=$MAX_NEW_PAGES" >&2; return 1
+    _guard_err "scope_guard: $new_pages new pages > MAX_NEW_PAGES=$MAX_NEW_PAGES"; return 1
   fi
   # diff-line cap (text files)
   local lines
-  lines="$($GIT diff --numstat "${BASE_BRANCH}...HEAD" | awk '{a+=$1; d+=$2} END{print a+d+0}')"
+  lines="$($GIT diff --numstat "${BASE_BRANCH}...HEAD" -- . ":(exclude)$report" |
+    awk '{a+=$1; d+=$2} END{print a+d+0}')"
   if [[ "$lines" -gt "$MAX_DIFF_LINES" ]]; then
-    echo "scope_guard: $lines changed lines > MAX_DIFF_LINES=$MAX_DIFF_LINES" >&2; return 1
+    _guard_err "scope_guard: $lines changed lines > MAX_DIFF_LINES=$MAX_DIFF_LINES"; return 1
   fi
   aeo_guard || return 1
   return 0
@@ -160,6 +171,9 @@ aeo_guard() {
   local snippet_offend=()
   while IFS= read -r f; do
     [[ -z "$f" ]] && continue
+    # The run report is prose about the site, not a page; it may legitimately
+    # discuss noindex or robots rules a human must apply elsewhere.
+    [[ "$f" == "$(_run_report_path)" ]] && continue
     added="$(_added_lines "$f")"
     [[ -n "$added" ]] || continue
     if [[ "$f" =~ (^|/)robots\.(txt|js|jsx|ts|tsx|mjs)$ ]]; then
@@ -167,7 +181,7 @@ aeo_guard() {
       # is never an SEO improvement; path-scoped rules stay allowed.
       if printf '%s\n' "$added" | grep -Eiq \
         "disallow['\"]?[[:space:]]*:[[:space:]]*\[?[[:space:]]*['\"]?/['\"]?[[:space:]]*(\]|,|\}|$)"; then
-        echo "aeo_guard: $f adds a whole-site Disallow — search crawlers must keep access" >&2
+        _guard_err "aeo_guard: $f adds a whole-site Disallow — search crawlers must keep access"
         return 1
       fi
       continue
@@ -178,7 +192,7 @@ aeo_guard() {
     fi
   done <<< "$files"
   if [[ ${#snippet_offend[@]} -gt 0 ]]; then
-    echo "aeo_guard: noindex/nosnippet directives were introduced: ${snippet_offend[*]}" >&2
+    _guard_err "aeo_guard: noindex/nosnippet directives were introduced: ${snippet_offend[*]}"
     return 1
   fi
   # Cosmetic freshness: a modified/updated date changed while fewer than five
@@ -193,7 +207,7 @@ aeo_guard() {
     [[ "${datelines:-0}" -gt 0 ]] || continue
     real=$(( adds + dels - 2 * datelines ))
     if [[ "$real" -lt 5 ]]; then
-      echo "aeo_guard: $f changes a modified/updated date with only $real other changed line(s) — refresh the content or leave the date" >&2
+      _guard_err "aeo_guard: $f changes a modified/updated date with only $real other changed line(s) — refresh the content or leave the date"
       return 1
     fi
   done < <($GIT diff --numstat "${BASE_BRANCH}...HEAD")

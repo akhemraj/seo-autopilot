@@ -164,6 +164,17 @@ mk_repo() { # -> sets REPO_PATH with a base commit on 'main'
   TESTS_RUN=$((TESTS_RUN + 1))
 )
 
+# aeo_guard: the run report is prose and may discuss noindex/nosnippet (e.g. a
+# deferred human task) without tripping the page-directive check.
+( mk_repo; source "$GITOPS"
+  create_branch >/dev/null
+  ( cd "$REPO_PATH"; mkdir -p tasks/seo/reports
+    echo 'Deferred: a human must add X-Robots-Tag: noindex on the console subdomain.' > "tasks/seo/reports/${SEO_RUN_DATE}.md"
+    git add -A; git commit -qam report-mentions-noindex )
+  if scope_guard 2>/dev/null; then pass "report may mention noindex without failing aeo_guard"; else fail "report prose must not trip the snippet check"; fi
+  TESTS_RUN=$((TESTS_RUN + 1))
+)
+
 # aeo_guard: a dateModified bump with no substantive body change is cosmetic
 # freshness and fails; the same bump alongside real content passes.
 ( mk_repo; source "$GITOPS"
@@ -184,5 +195,21 @@ mk_repo() { # -> sets REPO_PATH with a base commit on 'main'
   ( cd "$REPO_PATH"; mkdir -p tasks/seo/reports; echo report > "tasks/seo/reports/${SEO_RUN_DATE}.md"
     git add -A; git commit -qam report )
   if scope_guard 2>/dev/null; then pass "report path exempted from EDITABLE_GLOBS"; else fail "report path should always be allowed"; fi
+  TESTS_RUN=$((TESTS_RUN + 1))
+)
+
+# scope_guard: the caps bound agent-written code, so the run's own report must
+# not consume MAX_DIFF_LINES or MAX_FILES (a long report once failed a run whose
+# code diff was under the cap).
+( mk_repo; source "$GITOPS"; MAX_DIFF_LINES=20; MAX_FILES=1
+  create_branch >/dev/null
+  ( cd "$REPO_PATH"; mkdir -p tasks/seo/reports
+    for i in $(seq 1 200); do echo "report line $i"; done > "tasks/seo/reports/${SEO_RUN_DATE}.md"
+    echo edit >> app/x/a.txt
+    git add -A; git commit -qam report-and-edit )
+  if scope_guard 2>/dev/null; then pass "report lines and file do not count toward caps"; else fail "report must be exempt from MAX_DIFF_LINES and MAX_FILES"; fi
+  TESTS_RUN=$((TESTS_RUN + 1))
+  ( cd "$REPO_PATH"; for i in $(seq 1 30); do echo "code line $i"; done >> app/x/a.txt; git commit -qam big-code )
+  if scope_guard 2>/dev/null; then fail "code lines over MAX_DIFF_LINES must still fail"; else pass "code lines still bounded by MAX_DIFF_LINES"; fi
   TESTS_RUN=$((TESTS_RUN + 1))
 )

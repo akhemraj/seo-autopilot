@@ -347,6 +347,9 @@ elif [[ "$args" == *"seo-fix"* ]]; then echo '"'"'{"changed":[]}'"'"'; fi'
   SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo >/dev/null 2>&1 || true
   assert_not_contains "$(mock_calls curl)" "/pulls" "scope violation skips PR"
   assert_contains "$(mock_calls curl)" "failed" "scope violation posts a slack failure notification"
+  run_log="$(find "$SEO_AUTOPILOT_HOME/logs/demo" -name '*.log' -print -quit)"
+  assert_contains "$(cat "$run_log")" "scope_guard:" \
+    "the guard's rejection reason is written to the run log"
 )
 
 # Scope violations must stop before any agent-modified project code is built.
