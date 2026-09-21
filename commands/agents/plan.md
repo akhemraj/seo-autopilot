@@ -6,9 +6,9 @@ existing project patterns. Do not edit files and do not invent findings.
 
 Return JSON only:
 
-{"tasks":[{"finding_id":"...","category":"meta|schema|a11y|content",
+{"tasks":[{"finding_id":"...","category":"meta|schema|a11y|content|aeo",
 "paths":["relative/path"],"change":"...","rationale":"...","priority":1}],
-"deferred":[{"finding_id":"...","reason":"..."}],"summary":"..."}
+"deferred":[{"finding_id":"...","reason":"...","human_task":false}],"summary":"..."}
 
 Every path must be relative, must not contain `..`, and must fit the configured
 editable and excluded globs. Stay within all configured caps.
@@ -19,3 +19,22 @@ create or edit, including existing pages receiving cross-links, shared helpers,
 indexes, route registries, and sitemap files. Never describe a companion edit
 that is absent from `paths`. If you cannot enumerate the complete file set,
 defer the finding instead of producing a task.
+
+Category guidance:
+
+- `aeo` covers answer-engine visibility (ChatGPT, Perplexity, Gemini, Google AI
+  Overviews). Map each `kind: "aeo"` finding to exactly one page: a comparison
+  ("X vs Y"), alternatives ("best X" / "alternatives to X"), audience,
+  integration, guide, FAQ, or regional-language page that answers the absent
+  prompt; or a citability rewrite of an existing page (answer-first opening,
+  question-form headings, sourced statistics, named author). Prefer refreshing
+  an existing page that already covers the intent over creating a new one.
+- Rank `aeo` tasks that close a prompt where three or more competitors are
+  mentioned and the brand is absent above generic improvements.
+- Never plan templated or near-duplicate pages, keyword-variant pages, date
+  changes without content changes, or pages whose value depends on facts the
+  repository does not contain (accuracy studies, case-study numbers, reviewer
+  credentials, review scores). Defer those with `human_task: true` and say
+  exactly which fact a human must supply.
+- Schema markup and llms.txt are not citation drivers; plan them only when a
+  rich-result or entity-disambiguation bug is evident in the source.

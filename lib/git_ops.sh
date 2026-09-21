@@ -141,6 +141,62 @@ scope_guard() {
   if [[ "$lines" -gt "$MAX_DIFF_LINES" ]]; then
     echo "scope_guard: $lines changed lines > MAX_DIFF_LINES=$MAX_DIFF_LINES" >&2; return 1
   fi
+  aeo_guard || return 1
+  return 0
+}
+
+_added_lines() { # file -> lines added to it since BASE_BRANCH, without the '+'
+  $GIT diff "${BASE_BRANCH}...HEAD" -- "$1" | grep '^+' | grep -v '^+++' | cut -c2- || true
+}
+
+# Answer-engine eligibility guard. Answer engines are retrieval over search
+# indexes, so an edit that removes a page from the index, hides its snippet, or
+# fakes freshness is worse than no edit at all. Each check fails closed.
+aeo_guard() {
+  _in_repo
+  local files; files="$(changed_files)"
+  [[ -z "$files" ]] && return 0
+  local f added
+  local snippet_offend=()
+  while IFS= read -r f; do
+    [[ -z "$f" ]] && continue
+    added="$(_added_lines "$f")"
+    [[ -n "$added" ]] || continue
+    if [[ "$f" =~ (^|/)robots\.(txt|js|jsx|ts|tsx|mjs)$ ]]; then
+      # A whole-site Disallow ("Disallow: /" or disallow: '/') in any bot group
+      # is never an SEO improvement; path-scoped rules stay allowed.
+      if printf '%s\n' "$added" | grep -Eiq \
+        "disallow['\"]?[[:space:]]*:[[:space:]]*\[?[[:space:]]*['\"]?/['\"]?[[:space:]]*(\]|,|\}|$)"; then
+        echo "aeo_guard: $f adds a whole-site Disallow — search crawlers must keep access" >&2
+        return 1
+      fi
+      continue
+    fi
+    if printf '%s\n' "$added" | grep -Eiq \
+      "noindex|nosnippet|max-snippet[[:space:]]*[:=][[:space:]]*['\"]?0"; then
+      snippet_offend+=("$f")
+    fi
+  done <<< "$files"
+  if [[ ${#snippet_offend[@]} -gt 0 ]]; then
+    echo "aeo_guard: noindex/nosnippet directives were introduced: ${snippet_offend[*]}" >&2
+    return 1
+  fi
+  # Cosmetic freshness: a modified/updated date changed while fewer than five
+  # other lines did. Engines cross-check dates against content; fake bumps
+  # cost trust and gain nothing.
+  local adds dels datelines real
+  while IFS=$'\t' read -r adds dels f; do
+    [[ -z "$f" || "$adds" == "-" ]] && continue
+    $GIT diff --diff-filter=M --name-only "${BASE_BRANCH}...HEAD" -- "$f" | grep -q . || continue
+    datelines="$(_added_lines "$f" | grep -Eic \
+      '(dateModified|lastmod|last[_ -]?reviewed|last[_ -]?updated|updated|modified)[^0-9]{0,40}[0-9]{4}-[0-9]{2}-[0-9]{2}' || true)"
+    [[ "${datelines:-0}" -gt 0 ]] || continue
+    real=$(( adds + dels - 2 * datelines ))
+    if [[ "$real" -lt 5 ]]; then
+      echo "aeo_guard: $f changes a modified/updated date with only $real other changed line(s) — refresh the content or leave the date" >&2
+      return 1
+    fi
+  done < <($GIT diff --numstat "${BASE_BRANCH}...HEAD")
   return 0
 }
 

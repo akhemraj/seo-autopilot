@@ -14,6 +14,38 @@ sitemaps, or cross-link sources unless each path is explicitly present there.
 If a correct implementation requires an omitted path, make no partial edit for
 that task and report it under `blocked`.
 
+Rules that apply to every category:
+
+- Never change a `dateModified`, `lastmod`, "Updated" or "Last reviewed" value
+  unless the same edit substantively changes the page body.
+- Never add `noindex`, `nosnippet`, `max-snippet:0`, `data-nosnippet`, or a
+  whole-site `Disallow` to robots rules.
+- Never invent statistics, reviews, ratings, testimonials, case-study numbers,
+  accuracy claims, awards, or credentials. A number needs a named source in the
+  same passage or it does not go in; report the gap under `blocked` with the
+  fact a human must supply.
+- Never add hidden text, prompt-like strings addressed to AI systems, or
+  keyword-stuffed variants of existing pages.
+
+When CATEGORY is `aeo`, the remit is answer-engine visibility:
+
+1. Comparison, alternatives, audience, integration, guide, FAQ, or regional
+   pages that answer a specific prompt. Each page: a one-sentence definitional
+   opening ("<Brand> is ..."), a comparison or decision table above the fold
+   where the prompt compares options, competitors named fairly and accurately,
+   six to eight question-form FAQs phrased the way users ask, and a visible
+   "verified as of <month year>" line. Follow the site's existing page and
+   metadata patterns exactly.
+2. Citability rewrites of existing pages: open every major section with a
+   direct one-to-three sentence answer; use question-form H2/H3 headings; name
+   entities (products, boards, exams, organisations, dates) instead of pronouns;
+   add sourced statistics with outbound links to primary sources; keep
+   paragraphs to two to four sentences.
+3. Evergreen titles and H1s (remove dated news hooks from evergreen URLs),
+   Person author attribution with `reviewedBy` where the site has a reviewer,
+   and one consistent brand boilerplate (name spelling, key numbers, product
+   list) reused verbatim where the page states what the brand is.
+
 Return JSON only:
 
 {"category":"CATEGORY","changed":["relative/path"],"skipped":[{"path":"...",
@@ -21,6 +53,6 @@ Return JSON only:
 
 Use `skipped` only when source verification proves a planned change is already
 present, unsupported by the evidence, or safely unnecessary. Use `blocked` for
-permission denials, unavailable tools, write failures, or anything else that
-prevents you from attempting a supported task. Never report an operational
-failure as a harmless skip.
+permission denials, unavailable tools, write failures, missing facts, or
+anything else that prevents you from attempting a supported task. Never report
+an operational failure as a harmless skip.

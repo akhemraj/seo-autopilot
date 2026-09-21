@@ -129,6 +129,55 @@ mk_repo() { # -> sets REPO_PATH with a base commit on 'main'
   TESTS_RUN=$((TESTS_RUN + 1))
 )
 
+# aeo_guard: a whole-site Disallow added to a robots file fails closed, while a
+# path-scoped Disallow (the normal per-bot group) still passes.
+( mk_repo; source "$GITOPS"
+  create_branch >/dev/null
+  ( cd "$REPO_PATH"; printf "export default function robots() {\n  return { rules: [{ userAgent: 'GPTBot', disallow: '/api/' }] }\n}\n" > app/robots.js
+    git add -A; git commit -qam robots-ok )
+  if scope_guard 2>/dev/null; then pass "path-scoped robots Disallow passes aeo_guard"; else fail "path-scoped Disallow should pass"; fi
+  TESTS_RUN=$((TESTS_RUN + 1))
+  ( cd "$REPO_PATH"; printf "export default function robots() {\n  return { rules: [{ userAgent: 'OAI-SearchBot', disallow: '/' }] }\n}\n" > app/robots.js
+    git commit -qam robots-bad )
+  if scope_guard 2>/dev/null; then fail "whole-site Disallow must fail aeo_guard"; else pass "whole-site robots Disallow blocked"; fi
+  TESTS_RUN=$((TESTS_RUN + 1))
+)
+( mk_repo; source "$GITOPS"; EDITABLE_GLOBS="app/** public/**"
+  create_branch >/dev/null
+  ( cd "$REPO_PATH"; mkdir -p public; printf "User-agent: *\nDisallow: /\n" > public/robots.txt
+    git add -A; git commit -qam robots-txt-bad )
+  if scope_guard 2>/dev/null; then fail "robots.txt Disallow: / must fail aeo_guard"; else pass "robots.txt whole-site Disallow blocked"; fi
+  TESTS_RUN=$((TESTS_RUN + 1))
+)
+
+# aeo_guard: introducing noindex / nosnippet on a page fails closed.
+( mk_repo; source "$GITOPS"
+  create_branch >/dev/null
+  ( cd "$REPO_PATH"; echo '<meta name="robots" content="noindex, nofollow">' >> app/x/a.txt; git commit -qam noindex )
+  if scope_guard 2>/dev/null; then fail "added noindex must fail aeo_guard"; else pass "added noindex blocked"; fi
+  TESTS_RUN=$((TESTS_RUN + 1))
+)
+( mk_repo; source "$GITOPS"
+  create_branch >/dev/null
+  ( cd "$REPO_PATH"; echo '<section data-nosnippet>secret</section>' >> app/x/a.txt; git commit -qam nosnippet )
+  if scope_guard 2>/dev/null; then fail "added data-nosnippet must fail aeo_guard"; else pass "added data-nosnippet blocked"; fi
+  TESTS_RUN=$((TESTS_RUN + 1))
+)
+
+# aeo_guard: a dateModified bump with no substantive body change is cosmetic
+# freshness and fails; the same bump alongside real content passes.
+( mk_repo; source "$GITOPS"
+  ( cd "$REPO_PATH"; printf 'dateModified: "2026-01-01"\nbody line one\nbody line two\n' > app/x/post.mdx
+    git add -A; git commit -qam post )
+  create_branch >/dev/null
+  ( cd "$REPO_PATH"; sed -i '' 's/2026-01-01/2026-09-21/' app/x/post.mdx; git commit -qam bump )
+  if scope_guard 2>/dev/null; then fail "cosmetic dateModified bump must fail aeo_guard"; else pass "cosmetic date bump blocked"; fi
+  TESTS_RUN=$((TESTS_RUN + 1))
+  ( cd "$REPO_PATH"; printf 'new para 1\nnew para 2\nnew para 3\nnew para 4\nnew para 5\n' >> app/x/post.mdx; git commit -qam real-refresh )
+  if scope_guard 2>/dev/null; then pass "date bump with real content passes aeo_guard"; else fail "substantive refresh should pass"; fi
+  TESTS_RUN=$((TESTS_RUN + 1))
+)
+
 # scope_guard: the tool's own report path is always allowed, regardless of EDITABLE_GLOBS
 ( mk_repo; source "$GITOPS"
   create_branch >/dev/null

@@ -152,6 +152,12 @@ else echo 'ok'; fi"
     "run log shows the AI visibility line"
   assert_contains "$(mock_stdin claude)" "TRUSTED VISIBILITY HISTORY" \
     "report agent receives the visibility history"
+  assert_contains "$(mock_stdin claude)" "CATEGORY=aeo" \
+    "aeo specialist receives its category in the trusted run config"
+  assert_contains "$(mock_stdin claude)" "Off-site actions" \
+    "report prompt requires the off-site human action queue"
+  assert_contains "$(mock_stdin claude)" "AI visibility" \
+    "report prompt requires the AI visibility section"
   assert_eq "$(stat -f '%Lp' "$audit")" "600" "agent audit has mode 600"
 )
 
