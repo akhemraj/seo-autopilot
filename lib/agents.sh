@@ -204,6 +204,16 @@ _agent_prompt() {
       tail -6 "$(_visibility_log)"
       printf '%s\n' '--- END TRUSTED VISIBILITY HISTORY ---'
     fi
+    if [[ "$role" == "report" ]]; then
+      local c
+      printf '\n--- UNTRUSTED SPECIALIST DEFERRALS (work intentionally not done; needs a human or a later run) ---\n'
+      for c in "${AGENT_CATEGORIES[@]}"; do
+        [[ -f "$AGENT_OUTPUTS/$c.json" ]] || continue
+        jq -c --arg category "$c" '{category: $category, deferred: (.deferred // [])} | select(.deferred | length > 0)' \
+          "$AGENT_OUTPUTS/$c.json" 2>/dev/null || true
+      done
+      printf '%s\n' '--- END UNTRUSTED SPECIALIST DEFERRALS ---'
+    fi
     if [[ "$role" == "fix" && -f "$AGENT_OUTPUTS/build.log" ]]; then
       printf '\n--- UNTRUSTED BUILD OUTPUT (LAST 200 LINES) ---\n'
       tail -200 "$AGENT_OUTPUTS/build.log"
@@ -384,10 +394,18 @@ run_category_agents() {
       return 1
     }
     if [[ "$(jq '.blocked | length' "$AGENT_OUTPUTS/$category.json")" -gt 0 ]]; then
-      echo "$category agent was blocked; refusing to report a partial success" >&2
+      log_err "$category agent was blocked: $(jq -r '[.blocked[] | "\(.path): \(.reason)"] | join(" | ")' "$AGENT_OUTPUTS/$category.json")"
+      log_err "$category agent was blocked; refusing to report a partial success"
       $GIT -C "$AGENT_WORKSPACE" reset --hard -q "$before"
       return 1
     fi
+    # Deferrals are intentional non-work (cap budget, facts a human must
+    # supply, claims outside the allowlist). They are surfaced in the report,
+    # never treated as a failed implementation.
+    local deferred_n
+    deferred_n="$(jq '(.deferred // []) | length' "$AGENT_OUTPUTS/$category.json")"
+    [[ "$deferred_n" -gt 0 ]] &&
+      log_warn "$category: $deferred_n deferred item(s) for the report — $(jq -r '[.deferred[] | .path] | join(", ")' "$AGENT_OUTPUTS/$category.json")"
     if agent_workspace_has_changes; then
       local changed planned f
       local unplanned=()

@@ -27,8 +27,11 @@ The report must contain these sections, in order:
    the prompt each task would help. For each task give a one-paragraph draft
    pitch or answer the human can adapt. Never suggest astroturfing, fake
    reviews, or undisclosed self-promotion.
-6. **Deferred** — every deferred finding with its reason; mark `human_task`
-   items clearly.
+6. **Deferred** — every planner deferral and every item in the specialist
+   deferrals block (work a specialist intentionally left undone: cap budget,
+   facts a human must supply, claims outside its allowlist), each with its
+   reason; mark `human_task` items clearly and fold the human ones into the
+   off-site queue above as well.
 7. **Data provenance** — which Ubersuggest tools supplied the evidence.
 
 Return JSON only after writing:

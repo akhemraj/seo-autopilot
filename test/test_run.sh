@@ -63,7 +63,7 @@ elif [[ "$args" == *"seo-implement-a11y"* ]]; then
 elif [[ "$args" == *"seo-implement-content"* ]]; then
   echo '"'"'{"category":"content","changed":[],"skipped":[],"blocked":[],"summary":"none"}'"'"'
 elif [[ "$args" == *"seo-implement-aeo"* ]]; then
-  echo '"'"'{"category":"aeo","changed":[],"skipped":[],"blocked":[],"summary":"none"}'"'"'
+  echo '"'"'{"category":"aeo","changed":[],"skipped":[],"blocked":[],"deferred":[{"path":"app/pricing.txt","reason":"needs a human-supplied sourced figure"}],"summary":"none"}'"'"'
 elif [[ "$args" == *"seo-report"* ]]; then
   mkdir -p tasks/seo/reports
   printf "# SEO report\n" > "tasks/seo/reports/$SEO_RUN_DATE.md"
@@ -154,6 +154,12 @@ else echo 'ok'; fi"
     "report agent receives the visibility history"
   assert_contains "$(mock_stdin claude)" "CATEGORY=aeo" \
     "aeo specialist receives its category in the trusted run config"
+  assert_contains "$(cat "$run_log")" "aeo: 1 deferred item(s)" \
+    "specialist deferrals are logged, not fatal"
+  assert_contains "$(mock_stdin claude)" "UNTRUSTED SPECIALIST DEFERRALS" \
+    "report agent receives the specialists' deferred items"
+  assert_contains "$(mock_stdin claude)" "needs a human-supplied sourced figure" \
+    "deferred reasons reach the report agent"
   assert_contains "$(mock_stdin claude)" "Off-site actions" \
     "report prompt requires the off-site human action queue"
   assert_contains "$(mock_stdin claude)" "AI visibility" \

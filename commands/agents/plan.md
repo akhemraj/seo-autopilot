@@ -13,6 +13,13 @@ Return JSON only:
 Every path must be relative, must not contain `..`, and must fit the configured
 editable and excluded globs. Stay within all configured caps.
 
+Budget the whole plan against the caps, not each task alone: estimate the lines
+each task adds (a new JSX/TSX page is roughly 250-350 lines; an answer-first
+section with FAQs is 60-120 lines) and keep the total under two thirds of
+MAX_DIFF_LINES, the file count under MAX_FILES, and new pages at or under
+MAX_NEW_PAGES. Defer the lowest-priority tasks rather than over-plan; a
+specialist that runs out of budget must drop work, which wastes the run.
+
 The `paths` array is an exact authorization boundary, not a list of examples.
 Include every file that the change text instructs an implementation agent to
 create or edit, including existing pages receiving cross-links, shared helpers,

@@ -22,8 +22,12 @@ Rules that apply to every category:
   whole-site `Disallow` to robots rules.
 - Never invent statistics, reviews, ratings, testimonials, case-study numbers,
   accuracy claims, awards, or credentials. A number needs a named source in the
-  same passage or it does not go in; report the gap under `blocked` with the
+  same passage or it does not go in; report the gap under `deferred` with the
   fact a human must supply.
+- Work within the configured caps. If the planned tasks together would exceed
+  MAX_DIFF_LINES or MAX_FILES, complete the highest-priority tasks fully and
+  list the ones you did not start under `deferred` (never half-implement a
+  task). A new JSX/TSX page is roughly 250-350 lines; budget before editing.
 - Never add hidden text, prompt-like strings addressed to AI systems, or
   keyword-stuffed variants of existing pages.
 
@@ -49,10 +53,19 @@ When CATEGORY is `aeo`, the remit is answer-engine visibility:
 Return JSON only:
 
 {"category":"CATEGORY","changed":["relative/path"],"skipped":[{"path":"...",
-"reason":"..."}],"blocked":[{"path":"...","reason":"..."}],"summary":"..."}
+"reason":"..."}],"deferred":[{"path":"...","reason":"...","human_task":true}],
+"blocked":[{"path":"...","reason":"..."}],"summary":"..."}
 
-Use `skipped` only when source verification proves a planned change is already
-present, unsupported by the evidence, or safely unnecessary. Use `blocked` for
-permission denials, unavailable tools, write failures, missing facts, or
-anything else that prevents you from attempting a supported task. Never report
-an operational failure as a harmless skip.
+Three outcomes besides `changed`, and the distinction matters — a `blocked`
+entry fails the whole run and discards every edit, while `deferred` is reported
+to a human and the run continues:
+
+- `skipped` — source verification proves the planned change is already present,
+  unsupported by the evidence, or safely unnecessary.
+- `deferred` — you chose not to do the work: the task did not fit the remaining
+  cap budget, a fact must come from a human (set `human_task: true`), or a
+  claim you would need to correct sits outside your path allowlist. The file
+  must be left unmodified for that task.
+- `blocked` — an operational failure only: a permission denial, an unavailable
+  tool, a write failure, or a workspace you cannot trust. Never report an
+  operational failure as a skip or a deferral.
