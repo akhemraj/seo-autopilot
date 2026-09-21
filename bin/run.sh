@@ -116,8 +116,10 @@ AGENT_COMMIT_COUNT="$($GIT -C "$AGENT_WORKSPACE" rev-list --count "${AGENT_BASE_
 if [[ "$AGENT_COMMIT_COUNT" -eq 0 ]]; then
   log_step "[3/8] Result"
   log_warn "no changes recommended this week — nothing to commit, no PR"
+  VISIBILITY_LINE="$(visibility_summary_line)"
   [[ "$DRY_RUN" -eq 0 ]] &&
-    slack_send "🟡 *SEO Autopilot — $SLUG*: no changes recommended this week."
+    slack_send "🟡 *SEO Autopilot — $SLUG*: no changes recommended this week.${VISIBILITY_LINE:+
+$VISIBILITY_LINE}"
   log_info "pretty run log: $MDLOG"
   KEEP_AGENT_WORKSPACE=0
   log_banner "Done (no changes) · $SLUG · $SEO_RUN_DATE"
@@ -218,6 +220,9 @@ if [[ -f "$BODY" && "$BODY" == "$REPO_PATH/$REPORT" ]]; then
   log_ok "report on GitHub: $REPORT_URL"
 fi
 SUMMARY="$(cd "$REPO_PATH"; $GIT log --oneline "${BASE_BRANCH}..HEAD" | head -6)"
+VISIBILITY_LINE="$(visibility_summary_line)"
+[[ -n "$VISIBILITY_LINE" ]] && SUMMARY="${SUMMARY}
+📈 ${VISIBILITY_LINE}"
 [[ -n "$REPORT_URL" ]] && SUMMARY="${SUMMARY}
 📄 Report: ${REPORT_URL}"
 slack_success "$SLUG" "$PR_URL" "$SUMMARY"

@@ -50,7 +50,7 @@ done
 [ -n "${SLACK_WEBHOOK_URL:-}" ] && touch "'"$MOCK_LOG"'/agent-secret-leak"
 [ "${CLAUDE_CODE_DISABLE_AUTO_MEMORY:-}" == 1 ] || touch "'"$MOCK_LOG"'/agent-memory-enabled"
 if [[ "$args" == *"seo-research"* ]]; then
-  echo '"'"'{"findings":[],"tools_used":["mcp__ubersuggest__site_audit"],"summary":"ok"}'"'"'
+  echo '"'"'{"findings":[],"tools_used":["mcp__ubersuggest__site_audit"],"summary":"ok","visibility":{"visibility_pct":3.3,"avg_rank":4,"mentions":7}}'"'"'
 elif [[ "$args" == *"seo-plan"* ]]; then
   echo '"'"'{"tasks":[{"finding_id":"f1","category":"meta","paths":["app/a.txt"],"change":"test"}],"deferred":[],"summary":"ok"}'"'"'
 elif [[ "$args" == *"seo-implement-meta"* ]]; then
@@ -141,6 +141,17 @@ else echo 'ok'; fi"
     "plan: 1 task(s)" "run log records planning counts"
   assert_contains "$(cat "$run_log")" "· aeo 0 ·" \
     "run log records the aeo task count"
+  vis="$SEO_AUTOPILOT_HOME/logs/demo/visibility.jsonl"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if [[ -f "$vis" ]]; then pass "visibility snapshot is persisted"; else fail "missing visibility.jsonl"; fi
+  assert_eq "$(jq -s 'length' "$vis" 2>/dev/null)" "1" "one visibility snapshot per run"
+  assert_eq "$(jq -s '.[0].visibility_pct' "$vis" 2>/dev/null)" "3.3" "snapshot keeps the visibility percentage"
+  assert_eq "$(jq -s -r '.[0].run_date' "$vis" 2>/dev/null)" "$(date +%F)" "snapshot is stamped with the run date"
+  assert_eq "$(stat -f '%Lp' "$vis")" "600" "visibility snapshot has mode 600"
+  assert_contains "$(cat "$run_log")" "AI visibility: 3.3%" \
+    "run log shows the AI visibility line"
+  assert_contains "$(mock_stdin claude)" "TRUSTED VISIBILITY HISTORY" \
+    "report agent receives the visibility history"
   assert_eq "$(stat -f '%Lp' "$audit")" "600" "agent audit has mode 600"
 )
 
@@ -149,6 +160,7 @@ else echo 'ok'; fi"
   SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo >/dev/null 2>&1
   assert_contains "$(mock_calls curl)" "/pulls" "full run opens PR via REST"
   assert_contains "$(mock_stdin curl)" "hooks.slack.com" "full run posts slack (URL via stdin)"
+  assert_contains "$(mock_calls curl)" "AI visibility: 3.3%" "Slack success message carries the AI visibility line"
 )
 
 # One fixable critical/high review rejection gets a single path-locked revision

@@ -85,6 +85,43 @@ _audit_set_summary() {
   mv -f "$tmp" "$AGENT_AUDIT"
 }
 
+_visibility_log() { printf '%s' "$SEO_AUTOPILOT_HOME/logs/$SLUG/visibility.jsonl"; }
+
+# Append this run's AI Search Visibility snapshot (if research produced one)
+# so later runs, the report, and Slack can show a trend. Missing data is not an
+# error: classical SEO findings still drive the run.
+record_visibility_snapshot() {
+  local findings="$1" log tmp
+  jq -e '.visibility | type == "object"' "$findings" >/dev/null 2>&1 || return 0
+  log="$(_visibility_log)"
+  mkdir -p "$(dirname "$log")"
+  tmp="$(mktemp "$(dirname "$log")/.visibility.XXXXXX")"
+  [[ -f "$log" ]] && cat "$log" > "$tmp"
+  jq -c --arg run_date "$SEO_RUN_DATE" '{run_date: $run_date} + .visibility' \
+    "$findings" >> "$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 600 "$tmp"
+  mv -f "$tmp" "$log"
+}
+
+# One-line trend, e.g. "AI visibility: 3.3% (▲ 0.5 pts) · rank 4 · 7 mentions".
+# Prints nothing when no snapshot exists.
+visibility_summary_line() {
+  local log; log="$(_visibility_log)"
+  [[ -s "$log" ]] || return 0
+  jq -s -r '
+    .[-1] as $c |
+    (if length > 1 then .[-2] else null end) as $p |
+    ($c.visibility_pct // 0) as $v |
+    (if $p then ($v - ($p.visibility_pct // 0)) else null end) as $d |
+    "AI visibility: \($v)% " +
+    (if $d == null then "(first snapshot)"
+     elif $d >= 0 then "(▲ \($d * 10 | round / 10) pts)"
+     else "(▼ \(-$d * 10 | round / 10) pts)" end) +
+    " · rank " + (if $c.avg_rank == null then "—" else ($c.avg_rank | tostring) end) +
+    " · \($c.mentions // 0) mentions"
+  ' "$log" 2>/dev/null || true
+}
+
 _write_agent_runtime_config() {
   local settings="$AGENT_RUN_DIR/settings.json"
   local mcp="$AGENT_RUN_DIR/mcp.json"
@@ -161,6 +198,11 @@ _agent_prompt() {
       printf '%s\n' '--- TRUSTED EXACT REVIEW-REVISION PATH ALLOWLIST ---'
       cat "$AGENT_OUTPUTS/revise-paths.txt"
       printf '%s\n' '--- END TRUSTED EXACT REVIEW-REVISION PATH ALLOWLIST ---'
+    fi
+    if [[ "$role" == "report" && -s "$(_visibility_log)" ]]; then
+      printf '\n--- TRUSTED VISIBILITY HISTORY (oldest first, one JSON object per run) ---\n'
+      tail -6 "$(_visibility_log)"
+      printf '%s\n' '--- END TRUSTED VISIBILITY HISTORY ---'
     fi
     if [[ "$role" == "fix" && -f "$AGENT_OUTPUTS/build.log" ]]; then
       printf '\n--- UNTRUSTED BUILD OUTPUT (LAST 200 LINES) ---\n'
@@ -287,10 +329,18 @@ run_research_agent() {
       return 1
     }
   _audit_set_agent research "$AGENT_OUTPUTS/findings.json" || return 1
-  local findings tools
+  record_visibility_snapshot "$AGENT_OUTPUTS/findings.json" || return 1
+  local findings tools aeo visibility
   findings="$(jq '.findings | length' "$AGENT_OUTPUTS/findings.json")"
+  aeo="$(jq '[.findings[] | select(.kind=="aeo")] | length' "$AGENT_OUTPUTS/findings.json")"
   tools="$(jq -r '.tools_used | join(", ")' "$AGENT_OUTPUTS/findings.json")"
-  log_info "research: $findings finding(s) · tools: $tools"
+  log_info "research: $findings finding(s) · aeo $aeo · tools: $tools"
+  visibility="$(visibility_summary_line)"
+  if [[ -n "$visibility" ]]; then
+    log_info "$visibility"
+  else
+    log_skip "no AI visibility data (no Ubersuggest brand for $UBERSUGGEST_TARGET?)"
+  fi
 }
 
 run_planning_agent() {
