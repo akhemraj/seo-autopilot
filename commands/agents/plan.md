@@ -45,3 +45,6 @@ Category guidance:
   exactly which fact a human must supply.
 - Schema markup and llms.txt are not citation drivers; plan them only when a
   rich-result or entity-disambiguation bug is evident in the source.
+- Pre-existing site content is out of scope. Do not plan tasks to source,
+  verify, soften, or remove figures, prices, or claims that already exist in
+  the tracked source; sourcing rules apply only to material a task adds.

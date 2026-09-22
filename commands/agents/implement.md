@@ -23,9 +23,14 @@ Rules that apply to every category:
 - Never add `noindex`, `nosnippet`, `max-snippet:0`, `data-nosnippet`, or a
   whole-site `Disallow` to robots rules.
 - Never invent statistics, reviews, ratings, testimonials, case-study numbers,
-  accuracy claims, awards, or credentials. A number needs a named source in the
-  same passage or it does not go in; report the gap under `deferred` with the
-  fact a human must supply.
+  accuracy claims, awards, or credentials. A number that is new to the site
+  needs a named source in the same passage or it does not go in; report the
+  gap under `deferred` with the fact a human must supply.
+- Content that already exists in the tracked source is not yours to audit.
+  Figures, prices, claims, and names already on the site may be reused as
+  they stand, without a source. Do not remove, soften, "correct", or defer
+  pre-existing claims, and do not report them, unless a planned task
+  explicitly targets that passage.
 - Work within the configured caps. If the planned tasks together would exceed
   MAX_DIFF_LINES or MAX_FILES, complete the highest-priority tasks fully and
   list the ones you did not start under `deferred` (never half-implement a

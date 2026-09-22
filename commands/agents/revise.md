@@ -9,6 +9,10 @@ You may edit only paths in the trusted exact review-revision path allowlist.
 Do not edit related files, add features, run commands, use Git, access the
 network, or change configuration.
 
+Only findings about lines this run's diff introduced are actionable.
+Pre-existing site content is out of scope even when a finding mentions it;
+skip such items with that reason.
+
 Apply the finding literally. When the reviewer says a number, name, price, or
 duration is inconsistent with the rest of the site, make every allowlisted
 file state the sitewide figure exactly as the finding gives it — do not reason

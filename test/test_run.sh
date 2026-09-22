@@ -166,6 +166,10 @@ else echo 'ok'; fi"
     "report prompt requires the off-site human action queue"
   assert_contains "$(mock_stdin claude)" "AI visibility" \
     "report prompt requires the AI visibility section"
+  assert_contains "$(mock_stdin claude)" "Scope of review — this run's diff only" \
+    "reviewer is scoped to the diff, not pre-existing content"
+  assert_contains "$(mock_stdin claude)" "Content that already exists in the tracked source is not yours to audit" \
+    "specialists leave pre-existing content alone"
   assert_eq "$(stat -f '%Lp' "$audit")" "600" "agent audit has mode 600"
 )
 

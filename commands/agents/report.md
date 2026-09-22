@@ -27,6 +27,8 @@ The report must contain these sections, in order:
    the prompt each task would help. For each task give a one-paragraph draft
    pitch or answer the human can adapt. Never suggest astroturfing, fake
    reviews, or undisclosed self-promotion.
+   Do not audit or list pre-existing site content: facts to supply are only
+   those a planned change needed and could not add.
 6. **Deferred** — every planner deferral and every item in the specialist
    deferrals block (work a specialist intentionally left undone: cap budget,
    facts a human must supply, claims outside its allowlist), each with its
