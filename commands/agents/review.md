@@ -24,6 +24,11 @@ Rate as `critical` or `high` any of the following answer-engine anti-patterns:
 Return JSON only:
 
 {"approved":true,"findings":[{"severity":"critical|high|medium|low",
-"path":"relative/path","reason":"..."}],"summary":"..."}
+"path":"relative/path","paths":["relative/path","..."],"reason":"..."}],"summary":"..."}
+
+`path` is the primary file. When the same defect appears in several files,
+list every affected file in `paths` as well: the revision pass may edit only
+the files a critical/high finding names, so a file mentioned only in the
+reason text cannot be fixed and will fail the run.
 
 Set approved=false for any critical or high finding.

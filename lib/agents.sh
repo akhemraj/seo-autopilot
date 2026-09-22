@@ -465,10 +465,14 @@ run_review_revision_agent() {
   local candidate_paths changed path
   local unapproved=()
 
+  # A finding may name one path or several (`paths`); the revision allowlist
+  # is the union, so a pattern flagged across sibling files can be fixed in one
+  # pass instead of failing the run on the files the reviser could not touch.
   jq -r '
     (.findings // [])[] |
     select(.severity == "critical" or .severity == "high") |
-    .path
+    (.path, ((.paths // [])[])) |
+    select(type == "string" and length > 0)
   ' "$AGENT_OUTPUTS/review.json" | sort -u > "$paths_file"
   [[ -s "$paths_file" ]] || {
     echo "review rejected the candidate without an actionable critical/high path" >&2

@@ -17,7 +17,9 @@ that task and report it under `blocked`.
 Rules that apply to every category:
 
 - Never change a `dateModified`, `lastmod`, "Updated" or "Last reviewed" value
-  unless the same edit substantively changes the page body.
+  unless the same edit substantively changes the page body. Adding a
+  cross-link, renaming a heading, editing metadata, or fixing wording is not
+  substantive: leave the date alone even if the plan says to update it.
 - Never add `noindex`, `nosnippet`, `max-snippet:0`, `data-nosnippet`, or a
   whole-site `Disallow` to robots rules.
 - Never invent statistics, reviews, ratings, testimonials, case-study numbers,

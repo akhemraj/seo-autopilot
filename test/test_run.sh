@@ -195,6 +195,46 @@ else echo 'ok'; fi"
     "revised candidate passes an independent review"
 )
 
+# A single review finding may span several files. Every path it names must
+# reach the revision allowlist, and a revision that skips out-of-scope work
+# (rather than reporting an operational block) must proceed to re-review.
+( setup_site
+  make_mock claude 'args="$*"
+if [[ "$args" == *"seo-research"* ]]; then
+  echo '"'"'{"findings":[],"tools_used":["mcp__ubersuggest__site_audit"],"summary":"ok"}'"'"'
+elif [[ "$args" == *"seo-plan"* ]]; then
+  echo '"'"'{"tasks":[{"finding_id":"f1","category":"meta","paths":["app/a.txt","app/b.txt"],"change":"test"}],"deferred":[],"summary":"ok"}'"'"'
+elif [[ "$args" == *"seo-implement-meta"* ]]; then
+  echo change >> app/a.txt; echo new > app/b.txt
+  echo '"'"'{"category":"meta","changed":["app/a.txt","app/b.txt"],"skipped":[],"blocked":[],"summary":"ok"}'"'"'
+elif [[ "$args" == *"seo-implement-"* ]]; then
+  cat="${args##*seo-implement-}"; cat="${cat%% *}"
+  echo "{\"category\":\"$cat\",\"changed\":[],\"skipped\":[],\"blocked\":[],\"summary\":\"none\"}"
+elif [[ "$args" == *"seo-report"* ]]; then
+  mkdir -p tasks/seo/reports; printf "# SEO report\n" > "tasks/seo/reports/$SEO_RUN_DATE.md"
+  echo '"'"'{"written":"report","summary":"ok"}'"'"'
+elif [[ "$args" == *"seo-review"* ]]; then
+  review_count="$(grep -c "seo-review" "'"$MOCK_LOG"'/claude.log")"
+  if [[ "$review_count" -eq 1 ]]; then
+    echo '"'"'{"approved":false,"findings":[{"severity":"high","path":"app/a.txt","paths":["app/a.txt","app/b.txt"],"reason":"same pattern in both"}],"summary":"revise"}'"'"'
+  else
+    echo '"'"'{"approved":true,"findings":[],"summary":"ok"}'"'"'
+  fi
+elif [[ "$args" == *"seo-revise"* ]]; then
+  echo review-fix >> app/a.txt; echo review-fix >> app/b.txt
+  echo '"'"'{"changed":["app/a.txt","app/b.txt"],"skipped":[{"path":"app/c.txt","reason":"outside the allowlist"}],"blocked":[],"summary":"fixed both"}'"'"'
+fi'
+  SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo --dry-run >/dev/null 2>&1 || true
+  assert_contains "$(mock_stdin claude)" "app/b.txt
+--- END TRUSTED EXACT REVIEW-REVISION PATH ALLOWLIST ---" \
+    "every path named by a review finding reaches the revision allowlist"
+  review_branch="$(git -C "$TARGET_REPO" for-each-ref \
+    --format='%(refname:short)' 'refs/heads/seo/weekly-*' | head -1)"
+  assert_contains "$(git -C "$TARGET_REPO" log --format=%s "${review_branch:-HEAD}" -10)" \
+    "seo(review-fix): automated improvements" \
+    "a multi-file revision with skipped out-of-scope items is accepted"
+)
+
 # no-findings run: planner has no actionable tasks -> no PR, Slack 'no changes'
 ( setup_site
   make_mock claude 'args="$*"
