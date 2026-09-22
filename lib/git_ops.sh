@@ -159,6 +159,10 @@ scope_guard() {
 _added_lines() { # file -> lines added to it since BASE_BRANCH, without the '+'
   $GIT diff "${BASE_BRANCH}...HEAD" -- "$1" | grep '^+' | grep -v '^+++' | cut -c2- || true
 }
+_removed_lines() { # file -> lines removed from it since BASE_BRANCH, without the '-'
+  $GIT diff "${BASE_BRANCH}...HEAD" -- "$1" | grep '^-' | grep -v '^---' | cut -c2- || true
+}
+_DATE_LINE_RE='(dateModified|lastmod|lastModified|last[_ -]?reviewed|last[_ -]?updated|updated|modified)[^0-9]{0,40}[0-9]{4}-[0-9]{2}-[0-9]{2}'
 
 # Answer-engine eligibility guard. Answer engines are retrieval over search
 # indexes, so an edit that removes a page from the index, hides its snippet, or
@@ -195,17 +199,20 @@ aeo_guard() {
     _guard_err "aeo_guard: noindex/nosnippet directives were introduced: ${snippet_offend[*]}"
     return 1
   fi
-  # Cosmetic freshness: a modified/updated date changed while fewer than five
-  # other lines did. Engines cross-check dates against content; fake bumps
-  # cost trust and gain nothing.
-  local adds dels datelines real
+  # Cosmetic freshness: an existing modified/updated date was replaced while
+  # fewer than five other lines changed. Engines cross-check dates against
+  # content; fake bumps cost trust and gain nothing. A date line that arrives
+  # with a brand-new entry (a sitemap row for a new page) is not a bump, so
+  # only added/removed date-line pairs count.
+  local adds dels date_add date_del pairs real
   while IFS=$'\t' read -r adds dels f; do
     [[ -z "$f" || "$adds" == "-" ]] && continue
     $GIT diff --diff-filter=M --name-only "${BASE_BRANCH}...HEAD" -- "$f" | grep -q . || continue
-    datelines="$(_added_lines "$f" | grep -Eic \
-      '(dateModified|lastmod|last[_ -]?reviewed|last[_ -]?updated|updated|modified)[^0-9]{0,40}[0-9]{4}-[0-9]{2}-[0-9]{2}' || true)"
-    [[ "${datelines:-0}" -gt 0 ]] || continue
-    real=$(( adds + dels - 2 * datelines ))
+    date_add="$(_added_lines "$f" | grep -Eic "$_DATE_LINE_RE" || true)"
+    date_del="$(_removed_lines "$f" | grep -Eic "$_DATE_LINE_RE" || true)"
+    pairs=$(( date_add < date_del ? date_add : date_del ))
+    [[ "$pairs" -gt 0 ]] || continue
+    real=$(( adds + dels - 2 * pairs ))
     if [[ "$real" -lt 5 ]]; then
       _guard_err "aeo_guard: $f changes a modified/updated date with only $real other changed line(s) — refresh the content or leave the date"
       return 1

@@ -189,6 +189,21 @@ mk_repo() { # -> sets REPO_PATH with a base commit on 'main'
   TESTS_RUN=$((TESTS_RUN + 1))
 )
 
+# aeo_guard: a NEW dated entry (e.g. a sitemap row for a new page) is not a
+# cosmetic date bump — only a date line that replaces another date line is.
+( mk_repo; source "$GITOPS"
+  ( cd "$REPO_PATH"; printf 'export default [\n  { url: "/a", lastModified: "2026-01-01" },\n]\n' > app/sitemap.js
+    git add -A; git commit -qam sitemap )
+  create_branch >/dev/null
+  ( cd "$REPO_PATH"; printf 'export default [\n  { url: "/a", lastModified: "2026-01-01" },\n  { url: "/b", lastModified: "2026-09-22" },\n]\n' > app/sitemap.js
+    git commit -qam add-entry )
+  if scope_guard 2>/dev/null; then pass "adding a dated sitemap entry passes aeo_guard"; else fail "a new dated entry must not count as a cosmetic bump"; fi
+  TESTS_RUN=$((TESTS_RUN + 1))
+  ( cd "$REPO_PATH"; sed -i '' 's/2026-01-01/2026-09-22/' app/sitemap.js; git commit -qam bump-existing )
+  if scope_guard 2>/dev/null; then fail "rewriting an existing lastModified with no other change must fail"; else pass "existing-entry date bump still blocked"; fi
+  TESTS_RUN=$((TESTS_RUN + 1))
+)
+
 # scope_guard: the tool's own report path is always allowed, regardless of EDITABLE_GLOBS
 ( mk_repo; source "$GITOPS"
   create_branch >/dev/null
