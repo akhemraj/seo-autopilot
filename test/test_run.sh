@@ -70,7 +70,9 @@ elif [[ "$args" == *"seo-report"* ]]; then
   echo '"'"'{"written":"report","summary":"ok"}'"'"'
 elif [[ "$args" == *"seo-review"* ]]; then
   review_count="$(grep -c "seo-review" "'"$MOCK_LOG"'/claude.log")"
-  if [[ "${CLAUDE_REVIEW_REJECT_ONCE:-0}" == 1 && "$review_count" -eq 1 ]]; then
+  if [[ -n "${CLAUDE_REVIEW_REJECT_ALWAYS:-}" ]]; then
+    echo "{\"approved\":false,\"findings\":[{\"severity\":\"${CLAUDE_REVIEW_REJECT_ALWAYS}\",\"path\":\"app/a.txt\",\"reason\":\"contradiction remains after revision\"}],\"summary\":\"still not approved\"}"
+  elif [[ "${CLAUDE_REVIEW_REJECT_ONCE:-0}" == 1 && "$review_count" -eq 1 ]]; then
     echo '"'"'{"approved":false,"findings":[{"severity":"high","path":"app/a.txt","reason":"contradiction"}],"summary":"revise"}'"'"'
   else
     echo '"'"'{"approved":true,"findings":[],"summary":"ok"}'"'"'
@@ -233,6 +235,56 @@ fi'
   assert_contains "$(git -C "$TARGET_REPO" log --format=%s "${review_branch:-HEAD}" -10)" \
     "seo(review-fix): automated improvements" \
     "a multi-file revision with skipped out-of-scope items is accepted"
+)
+
+# A review that still rejects after the single revision pass, with no critical
+# finding, must not discard an hour of reviewed work: it publishes a DRAFT PR
+# labelled needs-review carrying the open findings, and says so on Slack.
+( setup_site
+  CLAUDE_REVIEW_REJECT_ALWAYS=high; export CLAUDE_REVIEW_REJECT_ALWAYS
+  SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo >/dev/null 2>&1 || true
+  assert_contains "$(mock_calls claude)" "seo-revise" \
+    "a rejected review still gets its one revision pass"
+  assert_contains "$(mock_calls curl)" "/pulls" \
+    "still-rejected (high) candidate opens a PR instead of failing"
+  assert_contains "$(mock_calls curl)" '"draft":true' \
+    "still-rejected candidate opens the PR as a draft"
+  assert_contains "$(mock_calls curl)" "needs-review" \
+    "still-rejected candidate is labelled needs-review"
+  assert_contains "$(mock_calls curl)" "contradiction remains after revision" \
+    "the open reviewer findings are in the PR body"
+  assert_contains "$(mock_stdin curl)" "hooks.slack.com" "needs-review run still notifies Slack"
+  assert_contains "$(mock_calls curl)" "needs-review" "Slack message flags needs-review"
+  run_log="$(find "$SEO_AUTOPILOT_HOME/logs/demo" -name '*.log' -print -quit)"
+  assert_contains "$(cat "$run_log")" "needs-review" \
+    "run log explains the needs-review outcome"
+  assert_contains "$(cat "$run_log")" "contradiction remains after revision" \
+    "run log lists the open reviewer finding"
+)
+
+# A critical finding that survives the revision pass still aborts the run,
+# and the log says why.
+( setup_site
+  CLAUDE_REVIEW_REJECT_ALWAYS=critical; export CLAUDE_REVIEW_REJECT_ALWAYS
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo >/dev/null 2>&1; then
+    fail "a surviving critical review finding was published"
+  else
+    pass "a surviving critical review finding aborts the run"
+  fi
+  assert_not_contains "$(mock_calls curl)" "/pulls" "critical rejection opens no PR"
+  run_log="$(find "$SEO_AUTOPILOT_HOME/logs/demo" -name '*.log' -print -quit)"
+  assert_contains "$(cat "$run_log")" "critical" \
+    "run log states the critical rejection"
+)
+
+# An approved candidate that nothing changed afterwards is not reviewed again:
+# a second pass over identical bytes only adds model variance and cost.
+( setup_site
+  SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo >/dev/null 2>&1
+  assert_eq "$(grep -c "seo-review" "$MOCK_LOG/claude.log")" "1" \
+    "an unchanged approved candidate is reviewed exactly once"
+  assert_contains "$(mock_calls curl)" "/pulls" "single-review clean run still publishes"
 )
 
 # no-findings run: planner has no actionable tasks -> no PR, Slack 'no changes'

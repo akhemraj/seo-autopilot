@@ -110,6 +110,12 @@ Crucially, it is **safe to run unattended**:
 - 🧱 **Build gate** — runs your build in an isolated container. A failed build
   gets one edit-only repair pass, review, and rebuild; if it still fails, the PR
   opens as a **draft** labeled `needs-fix`.
+- 🧑‍⚖️ **Review gate that keeps the work** — a rejected review gets one
+  path-locked revision and an independent re-review. If the reviewer still
+  objects on factual or consistency grounds, the candidate opens as a
+  **draft** labeled `needs-review` with the open findings at the top of the PR
+  body, so an hour of reviewed work reaches you instead of being discarded.
+  A `critical` finding (security or integrity) still aborts the run.
 - 📄 **Readable output** — a phased console log, a per-commit Markdown report, and a Slack message with the PR + report links.
 - 🔁 **Resilient agents** — transient Claude API `429`/`5xx`/`529` responses
   retry up to three times before the run fails closed.
@@ -130,7 +136,8 @@ flowchart TD
     T --> R["🔍 Read-only reviewer"]
     R -->|critical/high rejection, once| V["🔧 Path-locked revision"]
     V --> T
-    R -->|approved| E["🛡️ Candidate gates<br/>scope · caps · AEO anti-patterns · modes · secrets"]
+    R -->|approved, or high findings still open → draft needs-review| E["🛡️ Candidate gates<br/>scope · caps · AEO anti-patterns · modes · secrets"]
+    R -->|critical finding survives| X
     E -->|fail| X["Abort + Slack failure alert"]
     E -->|pass| F["🧱 Two-phase isolated build"]
     F -->|fail, once| Z["🔧 Edit-only build fixer<br/>review + rebuild"]
@@ -201,9 +208,10 @@ install already has:
 - a **Claude subscription** (Pro or Max) — runs consume your plan's usage limits, or
 - an **Anthropic API key** — runs are billed as metered tokens.
 
-**Budget expectation.** A clean run is roughly **ten** headless agent
+**Budget expectation.** A clean run is roughly **nine** headless agent
 invocations — research, planner, five category specialists, report writer, and
-two review passes — reading and editing real repository files. The optional
+one review pass (a candidate is not re-reviewed unless something changed it,
+e.g. the build fixer) — reading and editing real repository files. The optional
 paths add more: a rejected review costs a revision, a report refresh, and a
 re-review; a failed build costs a fixer plus another review. Weekly runs on a
 Pro plan can therefore crowd out your interactive usage; **Max or API billing
@@ -384,7 +392,11 @@ Native Windows shells are not supported; run the Bash workflow inside WSL2.
 - A reviewer rejection with actionable critical/high findings gets exactly one
   revision pass. The revision may touch only flagged paths already present in
   the candidate diff, after which the report is regenerated and a fresh review
-  must approve it.
+  runs. If that review still rejects: a surviving `critical` finding aborts the
+  run; otherwise the candidate is published as a **draft PR labeled
+  `needs-review`** with the open findings at the top of the PR body and a
+  Slack line saying so. Every gate and agent rejection reason is written to
+  the run log.
 - A failed isolated build gets exactly one edit-only fixer pass using the build
   output, followed by review and one rebuild. In a live run, a candidate that
   still fails the build is published only as a draft PR labeled `needs-fix`.
@@ -406,7 +418,7 @@ Native Windows shells are not supported; run the Bash workflow inside WSL2.
 
 ## Safety
 
-- **PR-only** — never auto-merges. Build failure → the PR opens as a **draft** labeled `needs-fix`.
+- **PR-only** — never auto-merges. Build failure → the PR opens as a **draft** labeled `needs-fix`; reviewer findings still open after the revision pass → **draft** labeled `needs-review`; a surviving `critical` finding → no PR.
 - **Least-privilege roles** — research has Ubersuggest MCP access but no
   filesystem tools; planning and review are read-only; edit roles have no Bash,
   Git, web, skills, or MCP tools and are constrained by trusted exact paths.

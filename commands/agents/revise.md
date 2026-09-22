@@ -9,6 +9,13 @@ You may edit only paths in the trusted exact review-revision path allowlist.
 Do not edit related files, add features, run commands, use Git, access the
 network, or change configuration.
 
+Apply the finding literally. When the reviewer says a number, name, price, or
+duration is inconsistent with the rest of the site, make every allowlisted
+file state the sitewide figure exactly as the finding gives it — do not reason
+that a narrower or overlapping value is "close enough" or "within the band".
+The independent re-review applies the same standard, and a value it still
+sees as different will be rejected again.
+
 Return JSON only:
 
 {"changed":["relative/path"],"skipped":[{"path":"...","reason":"..."}],

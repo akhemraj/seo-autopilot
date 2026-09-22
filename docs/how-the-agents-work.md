@@ -69,6 +69,8 @@ flowchart TD
     V -->|"approved"| G1
     V -->|"critical / high"| RS["Reviser<br/>flagged paths only · once"]
     RS -->|"report rewritten, re-reviewed"| T
+    V -->|"still high after revision → draft PR, needs-review"| G1
+    V -->|"critical survives"| STOP
     G1 -->|"in scope, nothing leaked"| G2
     G1 -->|"fail"| STOP["Abort + Slack alert"]
     G2 -->|"build passed"| F
@@ -77,8 +79,11 @@ flowchart TD
 ```
 
 Steps 6 and 7 are ordinary shell code, not agents. The reviser and the build fixer are the
-only second chances in the system, and each runs **at most once** — a run that still fails
-opens a draft PR labelled `needs-fix` rather than looping until it convinces itself.
+only second chances in the system, and each runs **at most once**. A build that still fails
+opens a draft PR labelled `needs-fix`; a review that still objects on factual or consistency
+grounds opens a draft PR labelled `needs-review` with the findings on top, so the work
+reaches a human rather than being discarded. Only a surviving `critical` finding (security
+or integrity) ends the run with no PR. A candidate is never reviewed twice unchanged.
 
 1. The **researcher** queries Ubersuggest and returns at most thirty findings. Alongside the
    classical audit it reads the project's AI Search Visibility data — which tracked prompts
@@ -101,7 +106,8 @@ opens a draft PR labelled `needs-fix` rather than looping until it convinces its
    It may write precisely one file: `tasks/seo/reports/<date>.md`.
 5. The **reviewer** reads the whole diff cold and rejects anything unsupported, off-topic,
    or suspicious — including unsourced numbers, invented reviews or claims, templated
-   variant pages, and cosmetic date bumps. Any critical or high finding fails the run.
+   variant pages, and cosmetic date bumps. A critical or high finding sends the diff to the
+   reviser once; what the re-review still objects to reaches you as a draft PR.
 6. Then the model steps out of the way: scope and cap checks, a binary-file rejection, the
    AEO eligibility checks (no whole-site robots `Disallow`, no new `noindex`/`nosnippet`,
    no modified-date change without real content change), and two secret scans run as
@@ -161,7 +167,8 @@ reaching for it.
 deterministic. A confident-sounding agent cannot talk its way past any of them.
 
 **Bound the retries.** One revision after a rejection. One repair after a failed build. Then
-it stops and asks a human.
+it stops and asks a human — by publishing what it has as a draft with the objections
+attached, not by throwing the work away.
 
 ---
 
