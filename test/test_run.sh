@@ -300,6 +300,31 @@ fi'
     "transient retry is visible in the run log"
 )
 
+# A dropped connection has no HTTP status; it must still be treated as
+# transient and retried rather than failing the run on the first attempt.
+( setup_site
+  SLEEP=true; export SLEEP
+  make_mock claude 'args="$*"
+if [[ "$args" == *"seo-research"* ]]; then
+  count="$(grep -c "seo-research" "'"$MOCK_LOG"'/claude.log")"
+  if [[ "$count" -eq 1 ]]; then
+    echo '"'"'{"is_error":true,"terminal_reason":"api_error","api_error_status":null,"subtype":"success","result":"API Error: Connection closed mid-response. The response above may be incomplete."}'"'"'
+    exit 1
+  else
+    echo '"'"'{"findings":[],"tools_used":["mcp__ubersuggest__site_audit"],"summary":"retry succeeded"}'"'"'
+  fi
+elif [[ "$args" == *"seo-plan"* ]]; then
+  echo '"'"'{"tasks":[],"deferred":[],"summary":"no actionable tasks"}'"'"'
+fi'
+  SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" \
+    bash "$RUN" demo --dry-run >/dev/null 2>&1 || true
+  research_calls="$(grep -c "seo-research" "$MOCK_LOG/claude.log")"
+  assert_eq "$research_calls" "2" \
+    "a dropped API connection (no status code) is retried"
+  assert_contains "$(mock_calls claude)" "seo-plan" \
+    "planning proceeds after the connection-drop retry succeeds"
+)
+
 # A persistent transient failure stops after the bounded retry count and never
 # reaches planning or publishing.
 ( setup_site

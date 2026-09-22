@@ -237,7 +237,9 @@ _agent_raw_is_transient_error() {
       ((.api_error_status // 0) as $status |
         ([429, 500, 502, 503, 504, 529] | index($status)) != null) or
       ((.result // "") | test(
-        "overload|rate.?limit|temporar|try again|service unavailable|gateway timeout";
+        "overload|rate.?limit|temporar|try again|service unavailable|gateway timeout|" +
+        "connection (closed|reset|error|refused)|mid-response|socket hang up|" +
+        "ECONNRESET|ECONNREFUSED|ETIMEDOUT|timed out|network error|fetch failed";
         "i"
       ))
     )
