@@ -200,10 +200,11 @@ aeo_guard() {
     return 1
   fi
   # Cosmetic freshness: an existing modified/updated date was replaced while
-  # fewer than five other lines changed. Engines cross-check dates against
-  # content; fake bumps cost trust and gain nothing. A date line that arrives
-  # with a brand-new entry (a sitemap row for a new page) is not a bump, so
-  # only added/removed date-line pairs count.
+  # nothing else in the file changed. Engines cross-check dates against
+  # content; fake bumps cost trust and gain nothing, while any real body edit
+  # is exactly what a modified date is for. A date line that arrives with a
+  # brand-new entry (a sitemap row for a new page) is not a bump, so only
+  # added/removed date-line pairs count.
   local adds dels date_add date_del pairs real
   while IFS=$'\t' read -r adds dels f; do
     [[ -z "$f" || "$adds" == "-" ]] && continue
@@ -213,8 +214,8 @@ aeo_guard() {
     pairs=$(( date_add < date_del ? date_add : date_del ))
     [[ "$pairs" -gt 0 ]] || continue
     real=$(( adds + dels - 2 * pairs ))
-    if [[ "$real" -lt 5 ]]; then
-      _guard_err "aeo_guard: $f changes a modified/updated date with only $real other changed line(s) — refresh the content or leave the date"
+    if [[ "$real" -lt 1 ]]; then
+      _guard_err "aeo_guard: $f changes a modified/updated date with no other change — refresh the content or leave the date"
       return 1
     fi
   done < <($GIT diff --numstat "${BASE_BRANCH}...HEAD")

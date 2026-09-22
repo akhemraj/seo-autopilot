@@ -414,8 +414,7 @@ Native Windows shells are not supported; run the Bash workflow inside WSL2.
 - **AEO anti-pattern guard** — `aeo_guard` (part of the same gate) rejects a
   whole-site `Disallow` in any robots file, newly introduced `noindex` /
   `nosnippet` / `max-snippet:0` / `data-nosnippet`, and a `dateModified` /
-  `lastmod` / "Updated" change on a file with fewer than five other changed
-  lines. `MAX_NEW_PAGES` doubles as the anti-scaled-content cap — keep it small.
+  `lastmod` / "Updated" change on a file where nothing else changed. `MAX_NEW_PAGES` doubles as the anti-scaled-content cap — keep it small.
 - **Secret hygiene** — `GH_TOKEN` / `SLACK_WEBHOOK_URL` are stored only in
   the gitignored, mode-600 `sites/<slug>.secrets`. Agents and builds receive
   neither value. Gitleaks scans newly introduced candidate content, while

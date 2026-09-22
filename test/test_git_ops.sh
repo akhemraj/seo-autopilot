@@ -184,6 +184,9 @@ mk_repo() { # -> sets REPO_PATH with a base commit on 'main'
   ( cd "$REPO_PATH"; sed -i '' 's/2026-01-01/2026-09-21/' app/x/post.mdx; git commit -qam bump )
   if scope_guard 2>/dev/null; then fail "cosmetic dateModified bump must fail aeo_guard"; else pass "cosmetic date bump blocked"; fi
   TESTS_RUN=$((TESTS_RUN + 1))
+  ( cd "$REPO_PATH"; printf 'one new callout paragraph\n' >> app/x/post.mdx; git commit -qam small-real-edit )
+  if scope_guard 2>/dev/null; then pass "date bump with a single real body change passes aeo_guard"; else fail "any real body change justifies a date update"; fi
+  TESTS_RUN=$((TESTS_RUN + 1))
   ( cd "$REPO_PATH"; printf 'new para 1\nnew para 2\nnew para 3\nnew para 4\nnew para 5\n' >> app/x/post.mdx; git commit -qam real-refresh )
   if scope_guard 2>/dev/null; then pass "date bump with real content passes aeo_guard"; else fail "substantive refresh should pass"; fi
   TESTS_RUN=$((TESTS_RUN + 1))
@@ -199,6 +202,13 @@ mk_repo() { # -> sets REPO_PATH with a base commit on 'main'
     git commit -qam add-entry )
   if scope_guard 2>/dev/null; then pass "adding a dated sitemap entry passes aeo_guard"; else fail "a new dated entry must not count as a cosmetic bump"; fi
   TESTS_RUN=$((TESTS_RUN + 1))
+)
+# The guard compares against the run base cumulatively, so a pure bump of an
+# existing sitemap date (nothing else in the diff) is tested on its own.
+( mk_repo; source "$GITOPS"
+  ( cd "$REPO_PATH"; printf 'export default [\n  { url: "/a", lastModified: "2026-01-01" },\n]\n' > app/sitemap.js
+    git add -A; git commit -qam sitemap )
+  create_branch >/dev/null
   ( cd "$REPO_PATH"; sed -i '' 's/2026-01-01/2026-09-22/' app/sitemap.js; git commit -qam bump-existing )
   if scope_guard 2>/dev/null; then fail "rewriting an existing lastModified with no other change must fail"; else pass "existing-entry date bump still blocked"; fi
   TESTS_RUN=$((TESTS_RUN + 1))
