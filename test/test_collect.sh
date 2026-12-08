@@ -162,3 +162,47 @@ crawl_env() {
   assert_eq "$(grep -c '<html' "$AGENT_OUTPUTS/raw-data.json" || true)" "0" "raw-data contains no HTML"
   assert_eq "$(ls "$AGENT_OUTPUTS/raw/tmp" 2>/dev/null | wc -l | tr -d ' ')" "0" "tmp work files removed"
 )
+
+# capped crawl: orphans unknown, coverage reported
+( crawl_env; CRAWL_MAX_PAGES=2
+  fx demo.com / "$(pg Home /a)"
+  fx demo.com /robots.txt "Sitemap: https://demo.com/sitemap.xml"
+  fx demo.com /sitemap.xml "$(sm https://demo.com/a https://demo.com/b https://demo.com/c)"
+  for p in a b c; do fx demo.com /$p "$(pg "T$p")"; done
+  collect_crawl "$FRAG" 2>/dev/null
+  assert_eq "$(jq -c '.site.orphans' "$FRAG")" "null" "capped crawl: orphans null"
+  assert_eq "$(jq -c '.site.coverage' "$FRAG")" '{"crawled":2,"sitemap":3}' "capped crawl: coverage numbers"
+)
+
+# sitemap URL redirecting to a 404 is non-200
+( crawl_env
+  fx demo.com / "$(pg Home /a)"
+  fx demo.com /robots.txt "Sitemap: https://demo.com/sitemap.xml"
+  fx demo.com /sitemap.xml "$(sm https://demo.com/a https://demo.com/old)"
+  fx demo.com /a "$(pg A)"
+  fx demo.com /old "" "301|text/html|https://demo.com/missing"
+  collect_crawl "$FRAG" 2>/dev/null
+  assert_eq "$(jq -c '.site.sitemap.non_200' "$FRAG")" '["https://demo.com/old"]' "redirect to 404 flagged via requested_url"
+  assert_eq "$(jq -c '.site.coverage' "$FRAG")" '{"crawled":3,"sitemap":2}' "coverage counts crawled pages"
+)
+
+# redirect target also listed: crawled once, no duplicate title
+( crawl_env
+  fx demo.com / "$(pg Home /a)"
+  fx demo.com /robots.txt "Sitemap: https://demo.com/sitemap.xml"
+  fx demo.com /sitemap.xml "$(sm https://demo.com/a https://demo.com/old)"
+  fx demo.com /a "$(pg A)"
+  fx demo.com /old "" "301|text/html|https://demo.com/a"
+  collect_crawl "$FRAG" 2>/dev/null
+  assert_eq "$(jq '.pages|length' "$FRAG")" "2" "redirect target crawled once"
+  assert_eq "$(jq -c '.site.duplicate_titles' "$FRAG")" "[]" "no duplicate-title from redirect"
+  assert_eq "$(jq -c '.site.orphans' "$FRAG")" "[]" "redirecting sitemap URL not orphan"
+)
+
+# collector returning 0 with invalid JSON is failed and not merged
+( crawl_env
+  collect_crawl() { echo '{bad' > "$1"; return 0; }
+  rc=0; collect_raw_data "$AGENT_OUTPUTS/raw-data.json" 2>/dev/null || rc=$?
+  assert_eq "$(jq -r '.sources[0].status + "/" + .sources[0].detail' "$AGENT_OUTPUTS/raw-data.json")" "failed/invalid fragment" "invalid fragment marked failed"
+  assert_eq "$(jq 'has("crawl")' "$AGENT_OUTPUTS/raw-data.json")" "false" "invalid fragment not merged"
+)

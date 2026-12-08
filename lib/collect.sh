@@ -17,7 +17,7 @@ _collect_fetch() {
   "$CURL" -sS -L --max-redirs 5 --max-time 10 --max-filesize 2097152 \
     -A "seo-autopilot (+https://${DOMAIN:-unknown})" \
     -D "$3" -o "$2" \
-    -w '%{http_code} %{url_effective} %{num_redirects} %{content_type}' "$1" </dev/null
+    -w '%{http_code} %{url_effective} %{num_redirects} %{content_type}' "$1" </dev/null 2>/dev/null
 }
 
 _collect_host_key() { # url -> lowercase host without leading www.
@@ -55,7 +55,7 @@ _collect_robots_status() {
 collect_crawl() {
   local frag="$1" raw tmp max home_url
   raw="$AGENT_OUTPUTS/raw"; tmp="$raw/tmp"; max="${CRAWL_MAX_PAGES:-50}"
-  mkdir -p "$tmp"; rm -f "$tmp"/*
+  mkdir -p "$tmp" || return 1; rm -f "$tmp"/*
   home_url="https://$DOMAIN/"
 
   local out status final redirects ctype rc=0
@@ -66,8 +66,9 @@ collect_crawl() {
   local origin; origin="$(_collect_origin "$final")"
 
   # pages are accumulated as one JSON object per line
-  : > "$tmp/pages.ndjson"
-  _collect_add_page "$tmp" "$final" "$status" "$redirects" "$ctype"
+  : > "$tmp/pages.ndjson"; : > "$tmp/seen"; : > "$tmp/skipped"
+  _collect_add_page "$tmp" "$home_url" "$final" "$status" "$redirects" || return 1
+  _collect_norm "$final" >> "$tmp/seen"
 
   # robots.txt
   local robots="$tmp/robots.txt" rstatus=""
@@ -123,49 +124,68 @@ collect_crawl() {
   if [[ ! -s "$src" ]]; then
     jq -r '.internal_links[]?' "$tmp/pages.ndjson" > "$tmp/home_links"; src="$tmp/home_links"
   fi
-  local count=1
+  local count=1 nu
   while IFS= read -r u; do
     [[ $count -lt $max ]] || break
-    [[ "$(printf '%s' "$u" | sed -E 's#^https?://(www\.)?##; s#/$##')" == "$norm_home" ]] && continue
+    nu="$(_collect_norm "$u")"
+    [[ "$nu" == "$norm_home" ]] && continue
+    if grep -Fxq -- "$nu" "$tmp/seen"; then printf '%s\t%s\n' "$u" "$u" >> "$tmp/skipped"; continue; fi
     rc=0
     out="$(_collect_fetch "$u" "$tmp/body" "$tmp/hdr")" || rc=$?
-    count=$((count + 1))
     if [[ $rc -ne 0 ]]; then
-      jq -n -c --arg u "$u" '{url:$u,status:0,fetch_failed:true}' >> "$tmp/pages.ndjson"
+      jq -n -c --arg u "$u" '{url:$u,requested_url:$u,status:0,fetch_failed:true}' >> "$tmp/pages.ndjson" || return 1
+      count=$((count + 1)); printf '%s\n' "$nu" >> "$tmp/seen"
       continue
     fi
     read -r status final redirects ctype <<< "$out"
-    _collect_add_page "$tmp" "$final" "$status" "$redirects" "$ctype"
+    if [[ "$(_collect_norm "$final")" != "$nu" ]] && grep -Fxq -- "$(_collect_norm "$final")" "$tmp/seen"; then
+      printf '%s\t%s\n' "$u" "$final" >> "$tmp/skipped"; continue   # redirect target already crawled
+    fi
+    _collect_add_page "$tmp" "$u" "$final" "$status" "$redirects" || return 1
+    count=$((count + 1))
+    printf '%s\n%s\n' "$nu" "$(_collect_norm "$final")" >> "$tmp/seen"
   done < "$src"
 
-  jq -s -c . "$tmp/pages.ndjson" > "$tmp/pages.json"
-  jq -R -s -c 'split("\n")|map(select(length>0))' "$tmp/sm_urls" > "$tmp/sm_urls.json"
+  jq -s -c . "$tmp/pages.ndjson" > "$tmp/pages.json" || return 1
+  jq -R -s -c 'split("\n")|map(select(length>0))' "$tmp/sm_urls" > "$tmp/sm_urls.json" || return 1
+  jq -R -s -c 'split("\n")|map(select(length>0)|split("\t")|{r:.[0],f:.[1]})' "$tmp/skipped" > "$tmp/skipped.json" || return 1
   jq -n -c \
-    --slurpfile pages "$tmp/pages.json" --slurpfile sm "$tmp/sm_urls.json" \
+    --slurpfile pages "$tmp/pages.json" --slurpfile sm "$tmp/sm_urls.json" --slurpfile skipped "$tmp/skipped.json" \
     --argjson robots_ai "$robots_ai" --argjson llms "$llms" \
     --arg sm_url "$sm_url" --arg home "$norm_home" '
     def norm: sub("^https?://(www\\.)?"; "") | sub("/$"; "");
     def dups(f): [ .[] | select((f) != null and (f) != "") ] | group_by(f) | map(select(length > 1) | map(.url));
-    $pages[0] as $p | $sm[0] as $s
-    | ($p | map(select(.status != null) | {key: .url, value: .status}) | from_entries) as $st
+    $pages[0] as $p | $sm[0] as $s | $skipped[0] as $sk
+    | ($p | map(.requested_url | norm) + ($sk | map(.r | norm))) as $reqs
+    | ($s | all(. as $u | $reqs | index($u | norm) != null)) as $covered
+    | ($p | map({key: (.requested_url | norm), value: (.url | norm)}) + ($sk | map({key: (.r | norm), value: (.f | norm)})) | from_entries) as $fin
     | ($p | map(.internal_links[]? | norm) | map({key: ., value: true}) | from_entries) as $linked
     | { site: { robots_ai: $robots_ai, llms_txt: $llms,
                 sitemap: { url: $sm_url, count: ($s|length),
-                           non_200: [ $p[] | select(.url as $u | ($s | index($u)) != null) | select(.status != 200) | .url ] },
+                           non_200: [ $p[] | select(.requested_url as $u | ($s | index($u)) != null) | select(.status != 200) | .requested_url ] },
+                coverage: { crawled: ($p|length), sitemap: ($s|length) },
                 duplicate_titles: ($p | dups(.title)),
                 duplicate_descriptions: ($p | dups(.description)),
-                orphans: [ $s[] | select((norm) as $n | $n != $home and ($linked | has($n) | not)) ] },
-        pages: $p }' > "$frag"
+                orphans: (if $covered then
+                  [ $s[] | (norm) as $n | ($fin[$n] // $n) as $f
+                    | select($n != $home and $f != $home and ($linked | has($n) | not) and ($linked | has($f) | not)) ]
+                  else null end) },
+        pages: $p }' > "$frag" || return 1
+  jq -e . "$frag" >/dev/null || return 1
+  echo "$count pages crawled, sitemap $(jq '.site.sitemap.count' "$frag") URLs" >&2
   rm -rf "$tmp"
+  return 0
 }
 
-# _collect_add_page <tmpdir> <final_url> <status> <redirects> <ctype>
+_collect_norm() { printf '%s' "$1" | sed -E 's#^https?://(www\.)?##; s#/$##'; }
+
+# _collect_add_page <tmpdir> <requested_url> <final_url> <status> <redirects>
 _collect_add_page() {
   local tmp="$1" j
-  if j="$("$PYTHON" -I "$SEO_AUTOPILOT_HOME/lib/extract_page.py" "$tmp/body" "$2" "$tmp/hdr" "$3" "$4" 2>/dev/null)" && [[ -n "$j" ]]; then
-    printf '%s\n' "$j" | jq -c . >> "$tmp/pages.ndjson"
+  if j="$("$PYTHON" -I "$SEO_AUTOPILOT_HOME/lib/extract_page.py" "$tmp/body" "$3" "$tmp/hdr" "$4" "$5" 2>/dev/null)" && [[ -n "$j" ]]; then
+    printf '%s\n' "$j" | jq -c --arg r "$2" '. + {requested_url:$r}' >> "$tmp/pages.ndjson" || return 1
   else
-    jq -n -c --arg u "$2" --argjson s "${3:-0}" '{url:$u,status:$s,extract_failed:true}' >> "$tmp/pages.ndjson"
+    jq -n -c --arg u "$3" --arg r "$2" --argjson s "${4:-0}" '{url:$u,requested_url:$r,status:$s,extract_failed:true}' >> "$tmp/pages.ndjson" || return 1
   fi
   rm -f "$tmp/body" "$tmp/hdr"
 }
@@ -184,6 +204,9 @@ collect_raw_data() { # out_json
     rm -f "$raw/$name.json"
     "collect_$name" "$raw/$name.json" 2>"$err" || rc=$?
     detail="$(tail -n 1 "$err" 2>/dev/null || true)"; rm -f "$err"
+    if [[ "$rc" == 0 ]] && ! jq -e . "$raw/$name.json" >/dev/null 2>&1; then
+      rc=1; detail="invalid fragment"; rm -f "$raw/$name.json"
+    fi
     case "$rc" in
       0) status=ok; ok_list="$ok_list $name"; log_info "collect $name: ok${detail:+ ($detail)}" ;;
       3) status=skipped; log_skip "collect $name: skipped${detail:+ ($detail)}" ;;
