@@ -24,6 +24,51 @@ EOF
   assert_eq "$MAX_NEW_PAGES" "2" "defaults MAX_NEW_PAGES"
   assert_eq "$BUILD_CMD" "yarn build" "defaults BUILD_CMD"
   assert_eq "$DEPENDENCY_CMD" "auto" "defaults DEPENDENCY_CMD to auto"
+  assert_eq "$RESEARCH_SOURCE" "free" "defaults RESEARCH_SOURCE to free"
+  assert_eq "$BRAND_NAMES" "demo.com" "defaults BRAND_NAMES to DOMAIN"
+  assert_eq "$CRAWL_MAX_PAGES" "50" "defaults CRAWL_MAX_PAGES"
+  assert_eq "$PANEL_MAX_PROMPTS" "30" "defaults PANEL_MAX_PROMPTS"
+)
+
+# UBERSUGGEST_TARGET optional in free mode, required in ubersuggest mode
+( setup_profile_home
+  sed -i.bak '/^UBERSUGGEST_TARGET/d' "$SEO_AUTOPILOT_HOME/sites/demo.conf"
+  source "$PROFILE_SH"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if load_profile demo 2>/dev/null; then pass "UBERSUGGEST_TARGET optional in free mode"
+  else fail "UBERSUGGEST_TARGET optional in free mode"; fi
+  echo 'RESEARCH_SOURCE="ubersuggest"' >> "$SEO_AUTOPILOT_HOME/sites/demo.conf"
+  err="$(load_profile demo 2>&1)" && fail "ubersuggest mode without target should fail"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  assert_contains "$err" "missing required: UBERSUGGEST_TARGET" "UBERSUGGEST_TARGET required in ubersuggest mode"
+)
+
+# invalid research settings rejected
+( setup_profile_home
+  source "$PROFILE_SH"
+  echo 'RESEARCH_SOURCE="semrush"' >> "$SEO_AUTOPILOT_HOME/sites/demo.conf"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if load_profile demo 2>/dev/null; then fail "unknown RESEARCH_SOURCE accepted"; else pass "rejects unknown RESEARCH_SOURCE"; fi
+)
+( setup_profile_home
+  source "$PROFILE_SH"
+  echo 'CRAWL_MAX_PAGES="lots"' >> "$SEO_AUTOPILOT_HOME/sites/demo.conf"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if load_profile demo 2>/dev/null; then fail "non-integer CRAWL_MAX_PAGES accepted"; else pass "rejects non-integer CRAWL_MAX_PAGES"; fi
+)
+
+# GSC/PageSpeed secrets are read, and do not leak between profiles
+( setup_profile_home
+  printf 'GSC_SERVICE_ACCOUNT_FILE="/k/sa.json"\nPAGESPEED_API_KEY="psk"\n' > "$SEO_AUTOPILOT_HOME/sites/demo.secrets"
+  chmod 600 "$SEO_AUTOPILOT_HOME/sites/demo.secrets"
+  repo_b="$(mktemp -d)"; ( cd "$repo_b" && git init -q )
+  printf 'DOMAIN="b.com"\nREPO_PATH="%s"\n' "$repo_b" > "$SEO_AUTOPILOT_HOME/sites/other.conf"
+  source "$PROFILE_SH"
+  load_profile demo
+  assert_eq "$GSC_SERVICE_ACCOUNT_FILE" "/k/sa.json" "reads GSC_SERVICE_ACCOUNT_FILE"
+  assert_eq "$PAGESPEED_API_KEY" "psk" "reads PAGESPEED_API_KEY"
+  load_profile other
+  assert_eq "${GSC_SERVICE_ACCOUNT_FILE}${PAGESPEED_API_KEY}" "" "GSC/PageSpeed secrets do not leak between profiles"
 )
 
 # missing required -> failure

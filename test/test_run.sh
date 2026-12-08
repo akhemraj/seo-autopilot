@@ -22,16 +22,20 @@ setup_site() { # builds a fake toolkit home + fake target repo, all mocks
     git config "url.$bare.insteadOf" https://github.com/a/b.git
     mkdir -p app; echo x > app/a.txt; git add -A; git commit -q -m base )
   local build_cmd="${build_cmd_tmpl//__REPO__/$repo}"
+  KEY_DIR="$(mktemp -d)"; export KEY_DIR
   cat > "$SEO_AUTOPILOT_HOME/sites/demo.conf" <<EOF
 DOMAIN="demo.com"
 REPO_PATH="$repo"
 UBERSUGGEST_TARGET="demo.com"
+RESEARCH_SOURCE="ubersuggest"
 BUILD_CMD="$build_cmd"
 EOF
   [[ -n "$exclude_globs" ]] && echo "EXCLUDE_GLOBS=\"$exclude_globs\"" >> "$SEO_AUTOPILOT_HOME/sites/demo.conf"
   cat > "$SEO_AUTOPILOT_HOME/sites/demo.secrets" <<EOF
 SLACK_WEBHOOK_URL="https://hooks.slack.com/services/T/B/X"
 GH_TOKEN="ghtok"
+PAGESPEED_API_KEY="psk"
+GSC_SERVICE_ACCOUNT_FILE="$KEY_DIR/sa.json"
 EOF
   chmod 600 "$SEO_AUTOPILOT_HOME/sites/demo.secrets"
   # Role-aware agent mock. The trusted orchestrator, not this mock, commits.
@@ -48,6 +52,8 @@ for arg in "$@"; do
 done
 [ -n "${GH_TOKEN:-}" ] && touch "'"$MOCK_LOG"'/agent-secret-leak"
 [ -n "${SLACK_WEBHOOK_URL:-}" ] && touch "'"$MOCK_LOG"'/agent-secret-leak"
+[ -n "${PAGESPEED_API_KEY:-}" ] && touch "'"$MOCK_LOG"'/agent-secret-leak"
+[ -n "${GSC_SERVICE_ACCOUNT_FILE:-}" ] && touch "'"$MOCK_LOG"'/agent-secret-leak"
 [ "${CLAUDE_CODE_DISABLE_AUTO_MEMORY:-}" == 1 ] || touch "'"$MOCK_LOG"'/agent-memory-enabled"
 if [[ "$args" == *"seo-research"* ]]; then
   echo '"'"'{"findings":[],"tools_used":["mcp__ubersuggest__site_audit"],"summary":"ok","visibility":{"visibility_pct":3.3,"avg_rank":4,"mentions":7}}'"'"'
@@ -129,6 +135,8 @@ else echo 'ok'; fi"
   permission_deny="$(jq -r '.permissions.deny[]' "$MOCK_LOG/agent-settings.json")"
   assert_contains "$permission_deny" "Edit(/${TARGET_REPO}/**)" \
     "real repository deny rule uses filesystem-absolute path syntax"
+  assert_contains "$permission_deny" "Read(/${KEY_DIR}/**)" \
+    "GSC service-account directory is denied to agents"
   TESTS_RUN=$((TESTS_RUN + 1))
   if [[ -e "$MOCK_LOG/agent-memory-enabled" ]]; then
     fail "agent auto-memory was enabled"

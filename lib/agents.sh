@@ -126,13 +126,14 @@ _write_agent_runtime_config() {
   local settings="$AGENT_RUN_DIR/settings.json"
   local mcp="$AGENT_RUN_DIR/mcp.json"
   jq -n --arg real "$REPO_PATH" \
-    --arg home "$SEO_AUTOPILOT_HOME" '{
+    --arg home "$SEO_AUTOPILOT_HOME" \
+    --arg keydir "${GSC_SERVICE_ACCOUNT_FILE:+$(dirname "$GSC_SERVICE_ACCOUNT_FILE")}" '{
     permissions: {
       # In Claude Code permission rules, one leading slash is relative to the
       # project root and two leading slashes mean filesystem-absolute. Agents
       # start in the isolated workspace, so these rules grant access only there.
       allow: ["Read(/**)", "Edit(/**)"],
-      deny: [
+      deny: ([
         "Read(//**/.env)", "Read(//**/.env.*)", "Read(//**/*.secrets)",
         "Read(//**/.git/**)", "Edit(//**/.git/**)",
         "Read(//**/.ssh/**)", "Read(//**/.aws/**)",
@@ -143,7 +144,7 @@ _write_agent_runtime_config() {
         "Read(/" + $real + "/**)", "Edit(/" + $real + "/**)",
         "Read(/" + $home + "/sites/**)", "Edit(/" + $home + "/sites/**)",
         "Read(/" + $home + "/logs/**)", "Edit(/" + $home + "/logs/**)"
-      ]
+      ] + (if $keydir == "" then [] else ["Read(/" + $keydir + "/**)"] end))
     },
     sandbox: {
       enabled: true,
@@ -287,7 +288,7 @@ _invoke_agent() {
     rc=0
     (
       cd "$AGENT_WORKSPACE"
-      env -u GH_TOKEN -u SLACK_WEBHOOK_URL \
+      env -u GH_TOKEN -u SLACK_WEBHOOK_URL -u PAGESPEED_API_KEY -u GSC_SERVICE_ACCOUNT_FILE \
         CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 \
         "$CLAUDE" "${args[@]}" < "$prompt" > "$raw"
     ) || rc=$?
