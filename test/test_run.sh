@@ -620,3 +620,24 @@ IMPL
   run_log="$(cat "$(find "$SEO_AUTOPILOT_HOME/logs/demo" -name '*.log' -print -quit)")"
   assert_contains "$run_log" "no crawl or Search Console data" "failure names the cause"
 )
+
+# research prompt data: reduced, annotated, size-capped
+( setup_site
+  source "$SEO_AUTOPILOT_HOME/lib/log.sh"; source "$SEO_AUTOPILOT_HOME/lib/visibility.sh"; source "$SEO_AUTOPILOT_HOME/lib/agents.sh"
+  AGENT_OUTPUTS="$(mktemp -d)"; export AGENT_OUTPUTS; BRAND_NAMES="Acme Co"
+  jq -n '{sources:[],crawl:{site:{},pages:[{url:"https://demo.com/",internal_links:["https://demo.com/a"]},{url:"https://demo.com/a",internal_links:[]}]},
+          panel:{results:[{provider:"claude",prompt:"q",status:"ok",answer_summary:"Acme Co is great",brands_in_order:["Acme Co"],cited_hosts:[]}]}}' > "$AGENT_OUTPUTS/raw.json"
+  _build_research_prompt_data "$AGENT_OUTPUTS/raw.json" "$AGENT_OUTPUTS/p.json" 2>/dev/null
+  p="$(cat "$AGENT_OUTPUTS/p.json")"
+  assert_contains "$p" '"internal_links_count":1' "prompt data carries internal_links_count"
+  assert_not_contains "$p" '"internal_links":' "prompt data drops internal_links"
+  assert_contains "$p" '"mentioned":true' "non-domain BRAND_NAMES entry yields mentioned true"
+  assert_contains "$(cat "$AGENT_OUTPUTS/raw.json")" '"internal_links":' "raw-data stays intact"
+  big="$(printf 'x%.0s' $(seq 1 1000))"
+  jq -n --arg b "$big" '{sources:[],crawl:{site:{},pages:[range(0;800)|{url:("https://demo.com/"+tostring),pad:$b}]}}' > "$AGENT_OUTPUTS/big.json"
+  w="$(_build_research_prompt_data "$AGENT_OUTPUTS/big.json" "$AGENT_OUTPUTS/pb.json" 2>&1)"
+  assert_contains "$w" "research data trimmed:" "oversize data logs a trim warning"
+  assert_eq "$([[ $(wc -c < "$AGENT_OUTPUTS/pb.json") -le 400000 ]] && echo y)" "y" "trimmed prompt data under cap"
+  assert_eq "$(jq -r '.crawl.pages[0].url' "$AGENT_OUTPUTS/pb.json")" "https://demo.com/0" "homepage kept first"
+  assert_eq "$(jq '.crawl.site.truncated_pages > 0' "$AGENT_OUTPUTS/pb.json")" "true" "truncated_pages set"
+)

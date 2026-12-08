@@ -146,9 +146,9 @@ _agent_prompt() {
     printf 'CATEGORY=%s\nNOTES=%s\n' "$category" "$NOTES"
     printf '%s\n' '--- END TRUSTED RUN CONFIG ---'
     if [[ "$role" == "research-free" ]]; then
-      if [[ -f "$AGENT_OUTPUTS/raw-data.json" ]]; then
+      if [[ -f "$AGENT_OUTPUTS/raw-data.prompt.json" ]]; then
         printf '\n--- UNTRUSTED RESEARCH DATA ---\n'
-        cat "$AGENT_OUTPUTS/raw-data.json"
+        cat "$AGENT_OUTPUTS/raw-data.prompt.json"
         printf '\n--- END UNTRUSTED RESEARCH DATA ---\n'
       fi
     elif [[ -f "$AGENT_OUTPUTS/findings.json" ]]; then
@@ -332,6 +332,39 @@ run_research_agent() {
   fi
 }
 
+# Reduced, annotated copy of raw-data.json for the prompt: internal_links
+# become a count (code alone needs them), panel results carry code-computed
+# mentioned/rank, and crawl pages are trimmed from the end past the size cap.
+_build_research_prompt_data() { # raw_json out_json
+  local raw="$1" out="$2" cap=400000 omitted=0 total tmp
+  tmp="$(mktemp "$AGENT_OUTPUTS/.prompt.XXXXXX")" || return 1
+  annotate_panel_mentions "$raw" | jq -c '
+    if (.crawl.pages | type) == "array" then
+      .crawl.pages |= map(if has("internal_links") then
+        del(.internal_links) + {internal_links_count: ((.internal_links // []) | length)} else . end)
+    else . end' > "$tmp" || { rm -f "$tmp"; return 1; }
+  if [[ "$(wc -c < "$tmp" | tr -d ' ')" -gt "$cap" ]]; then
+    total="$(jq '.crawl.pages | length' "$tmp")"
+    local keep="$total" next
+    while [[ "$keep" -gt 1 ]]; do
+      keep=$(( keep - (keep + 9) / 10 ))
+      [[ "$keep" -lt 1 ]] && keep=1
+      jq -c --argjson k "$keep" --argjson t "$total" \
+        '.crawl.pages |= .[:$k] | .crawl.site.truncated_pages = ($t - $k)' "$tmp" > "$tmp.n" \
+        || { rm -f "$tmp" "$tmp.n"; return 1; }
+      next="$(wc -c < "$tmp.n" | tr -d ' ')"
+      omitted=$(( total - keep ))
+      [[ "$next" -le "$cap" ]] && break
+    done
+    jq -c --argjson k "$keep" --argjson t "$total" \
+      '.crawl.pages |= .[:$k] | .crawl.site.truncated_pages = ($t - $k)' "$tmp" > "$tmp.n" || return 1
+    mv -f "$tmp.n" "$tmp"
+    log_warn "research data trimmed: $omitted crawl pages omitted"
+  fi
+  chmod 600 "$tmp"
+  mv -f "$tmp" "$out"
+}
+
 _run_research_free() {
   local raw="$AGENT_OUTPUTS/raw-data.json" findings="$AGENT_OUTPUTS/findings.json"
   local vis tmp used line
@@ -341,6 +374,7 @@ _run_research_free() {
   fi
   line="$(jq -r '[.sources[] | "\(.name) \(.status)"] | join(" · ")' "$raw")"
   log_info "sources: $line"
+  _build_research_prompt_data "$raw" "$AGENT_OUTPUTS/raw-data.prompt.json" || return 1
   _invoke_agent research-free "" "$findings" || return 1
   jq -e '.findings | type == "array"' "$findings" >/dev/null || return 1
   vis=""

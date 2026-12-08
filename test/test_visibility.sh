@@ -59,3 +59,12 @@ JSON
   record_visibility_snapshot "$SEO_AUTOPILOT_HOME/f.json" claude-panel
   assert_eq "$(tail -1 "$log" | jq -r .source)" "claude-panel" "snapshot records source"
 )
+
+( source "$VIS_SH"
+  d="$(mktemp -d)"; vis_fixture "$d/raw.json"
+  export BRAND_NAMES="EduSageAI|edusageai.com"
+  a="$(annotate_panel_mentions "$d/raw.json")"
+  assert_eq "$(jq -c '[.panel.results[] | [.mentioned,.rank]]' <<<"$a")" \
+    '[[true,2],[true,null],[false,null],[false,null],[false,null]]' "annotate: mentioned/rank match compute_visibility"
+  assert_eq "$(jq -c '.panel.results[0].prompt' <<<"$a")" '"q1"' "annotate keeps original fields"
+)

@@ -48,19 +48,31 @@ visibility_history_for_report() {
   jq -c --arg s "$src" 'select((.source // "ubersuggest") == $s)' "$log" 2>/dev/null | tail -6
 }
 
+# Shared brand matching (BRAND_NAMES is |-separated, literal, case-insensitive).
+# Needs --arg brands. Used by compute_visibility and annotate_panel_mentions.
+_VIS_MATCH_JQ='
+  ($brands | split("|") | map(ascii_downcase | select(length > 0))) as $b |
+  def has($s): ($s | ascii_downcase) as $l | any($b[]; . as $n | $l | contains($n));
+  def annotate: . + {
+    mentioned: (has(.answer_summary // "") or any((.brands_in_order // [])[]; has(.)) or any((.cited_hosts // [])[]; has(.))),
+    rank: ((.brands_in_order // []) | to_entries | map(select(.value | has(.))) | (.[0].key // null) | if . == null then null else . + 1 end)
+  };
+'
+
+# annotate_panel_mentions <raw_data_json>: prints the JSON with every
+# panel.results[] given `mentioned` (bool) and `rank` (int or null).
+annotate_panel_mentions() {
+  jq -c --arg brands "${BRAND_NAMES:-}" "$_VIS_MATCH_JQ"'
+    if (.panel.results | type) == "array" then .panel.results |= map(annotate) else . end
+  ' "$1"
+}
+
 # compute_visibility <raw_data_json>: prints the visibility object computed
-# from the panel results (BRAND_NAMES is |-separated, literal, case-insensitive).
-# Prints nothing when no panel result is ok.
+# from the panel results. Prints nothing when no panel result is ok.
 compute_visibility() {
-  jq -c --arg brands "${BRAND_NAMES:-}" '
+  jq -c --arg brands "${BRAND_NAMES:-}" "$_VIS_MATCH_JQ"'
     def r1: (. * 10 | round) / 10;
-    ($brands | split("|") | map(ascii_downcase | select(length > 0))) as $b |
-    def has($s): ($s | ascii_downcase) as $l | any($b[]; . as $n | $l | contains($n));
-    [(.panel.results // [])[] | select(.status == "ok")
-      | . + {
-          mentioned: (has(.answer_summary // "") or any((.brands_in_order // [])[]; has(.)) or any((.cited_hosts // [])[]; has(.))),
-          rank: ((.brands_in_order // []) | to_entries | map(select(.value | has(.))) | (.[0].key // null) | if . == null then null else . + 1 end)
-        }] as $ok |
+    [(.panel.results // [])[] | select(.status == "ok") | annotate] as $ok |
     if ($ok | length) == 0 then empty else
     ($ok | length) as $n |
     ([$ok[] | select(.mentioned)] | length) as $m |
