@@ -425,8 +425,14 @@ run_category_agents() {
         log_err "planner must explicitly authorize every companion path"
         return 1
       fi
-      validate_agent_workspace || return 1
+      # Commit first: the guards diff BASE...HEAD, so pending edits would
+      # otherwise go unchecked here and surface one agent later, blamed on it.
       commit_agent_changes "$category" || return 1
+      validate_agent_workspace || {
+        $GIT -C "$AGENT_WORKSPACE" reset --hard -q "$before"
+        log_err "$category agent's changes failed validation; discarded"
+        return 1
+      }
       log_info "$category: $(printf '%s\n' "$changed" | grep -c . || true) changed file(s) accepted"
     else
       log_skip "$category agent made no changes"
@@ -562,8 +568,13 @@ run_review_revision_agent() {
     }
   done <<< "$changed"
 
-  validate_agent_workspace || return 1
+  local before; before="$($GIT -C "$AGENT_WORKSPACE" rev-parse HEAD)"
   commit_agent_changes review-fix || return 1
+  validate_agent_workspace || {
+    $GIT -C "$AGENT_WORKSPACE" reset --hard -q "$before"
+    log_err "review revision changes failed validation; discarded"
+    return 1
+  }
   log_info "review revision: $(printf '%s\n' "$changed" | grep -c . || true) changed file(s) accepted"
 }
 

@@ -55,6 +55,7 @@ elif [[ "$args" == *"seo-plan"* ]]; then
   echo '"'"'{"tasks":[{"finding_id":"f1","category":"meta","paths":["app/a.txt"],"change":"test"}],"deferred":[],"summary":"ok"}'"'"'
 elif [[ "$args" == *"seo-implement-meta"* ]]; then
   [[ "${CLAUDE_MAKE_CHANGE:-1}" == 1 ]] && echo change >> app/a.txt
+  [[ -n "${CLAUDE_META_NOINDEX:-}" ]] && echo '"'"'<meta name="robots" content="noindex">'"'"' >> app/a.txt
   echo '"'"'{"category":"meta","changed":["app/a.txt"],"skipped":[],"blocked":[],"summary":"ok"}'"'"'
 elif [[ "$args" == *"seo-implement-schema"* ]]; then
   echo '"'"'{"category":"schema","changed":[],"skipped":[],"blocked":[],"summary":"none"}'"'"'
@@ -510,4 +511,22 @@ elif [[ "$args" == *"seo-fix"* ]]; then echo '"'"'{"changed":[]}'"'"'; fi'
   if [[ -e "$MOCK_LOG/build-secret-leak" ]]; then fail "build inherited publishing secrets"; else pass "build runs with publishing secrets stripped"; fi
   assert_contains "$(mock_calls docker)" "/.git:/workspace/.git:ro" \
     "isolated containers mount orchestrator Git metadata read-only"
+)
+
+# A category's changes are validated at its own acceptance (commit, then guard,
+# reset on failure) — not one agent later. beyond10th 2026-10-19: meta's lines
+# tripped aeo_guard only after the content agent had run, so the log blamed
+# content and the content agent's own pending edits were never checked.
+( setup_site; CLAUDE_META_NOINDEX=1; export CLAUDE_META_NOINDEX
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo --dry-run >/dev/null 2>&1; then
+    fail "a noindex introduced by the meta agent must fail the run"
+  else
+    pass "noindex introduced by the meta agent fails the run"
+  fi
+  run_log="$(find "$SEO_AUTOPILOT_HOME/logs/demo" -name '*.log' -print -quit)"
+  assert_contains "$(cat "$run_log")" "meta agent's changes failed validation" \
+    "guard failure is attributed to the category that caused it"
+  assert_not_contains "$(mock_calls claude)" "seo-implement-schema" \
+    "no later category agent runs after a category fails validation"
 )
