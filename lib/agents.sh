@@ -30,7 +30,7 @@ init_agent_audit() {
 
 _audit_output_is_safe() {
   local file="$1" secret
-  for secret in "${GH_TOKEN:-}" "${SLACK_WEBHOOK_URL:-}"; do
+  for secret in "${GH_TOKEN:-}" "${SLACK_WEBHOOK_URL:-}" "${PAGESPEED_API_KEY:-}"; do
     [[ -z "$secret" ]] && continue
     if printf '%s\n' "$secret" | grep -F -q -f - "$file"; then
       return 1
@@ -396,7 +396,7 @@ _run_research_free() {
   n="$(jq '.findings | length' "$findings")"
   aeo="$(jq '[.findings[] | select(.kind=="aeo")] | length' "$findings")"
   log_info "research: $n finding(s) · aeo $aeo · sources: $(jq -r '.sources_used | join(", ")' "$findings")"
-  summary="$(visibility_summary_line)"
+  summary="$(visibility_summary_line claude-panel)"
   if [[ -n "$summary" ]]; then
     log_info "$summary"
   else
@@ -421,7 +421,7 @@ _run_research_ubersuggest() {
   aeo="$(jq '[.findings[] | select(.kind=="aeo")] | length' "$AGENT_OUTPUTS/findings.json")"
   tools="$(jq -r '.tools_used | join(", ")' "$AGENT_OUTPUTS/findings.json")"
   log_info "research: $findings finding(s) · aeo $aeo · tools: $tools"
-  visibility="$(visibility_summary_line)"
+  visibility="$(visibility_summary_line ubersuggest)"
   if [[ -n "$visibility" ]]; then
     log_info "$visibility"
   else

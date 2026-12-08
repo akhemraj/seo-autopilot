@@ -52,6 +52,7 @@ scan_workspace_secrets() {
   # finding either exact value is always fatal, even if it predates this run.
   _scan_known_secret "${GH_TOKEN:-}" "GitHub token" "$tree" || return 1
   _scan_known_secret "${SLACK_WEBHOOK_URL:-}" "Slack webhook" "$tree" || return 1
+  _scan_known_secret "${PAGESPEED_API_KEY:-}" "PageSpeed API key" "$tree" || return 1
 
   if ! command -v "${GITLEAKS:-gitleaks}" >/dev/null 2>&1; then
     _guard_err "gitleaks is required for agentic runs (install with: brew install gitleaks)"

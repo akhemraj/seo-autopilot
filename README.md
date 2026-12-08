@@ -98,7 +98,8 @@ Crucially, it is **safe to run unattended**:
 - 🧠 **Answer-engine optimisation (AEO)** — the `aeo` specialist builds the
   page formats LLMs actually cite (comparison, alternatives, audience and
   integration pages; answer-first rewrites with sourced statistics), driven by
-  the prompts where Ubersuggest shows competitors mentioned and you absent.
+  the prompts where the research source (the Claude prompt panel by default,
+  or Ubersuggest) shows competitors mentioned and you absent.
   Every report ends with an **off-site action queue** for the work only humans
   can do — third-party listicles, review-site profiles, facts to supply — and
   Slack carries the visibility trend (`AI visibility: 3.3% (▲ 1.2 pts)`).
@@ -165,7 +166,7 @@ flowchart TD
   ▶  [1/8] Preflight — refresh 'main'
      ✓  tracked-only workspace created from main
   ▶  [2/8] Agent team — research, plan, implement, report, review
-     •  research: 18 finding(s) · aeo 6 · tools: mcp__ubersuggest__…
+     •  research: 18 finding(s) · aeo 6 · sources: crawl, gsc, pagespeed, panel
      •  AI visibility: 3.3% (▲ 1.2 pts) · rank 4 · 7 mentions
      •  plan: 8 task(s) · meta 2 · schema 1 · a11y 1 · content 2 · aeo 2 · deferred 3
      •  agents working... 80s · 2 accepted category commit(s) · 1 pending file(s)
@@ -214,7 +215,12 @@ invocations — research, planner, five category specialists, report writer, and
 one review pass (a candidate is not re-reviewed unless something changed it,
 e.g. the build fixer) — reading and editing real repository files. The optional
 paths add more: a rejected review costs a revision, a report refresh, and a
-re-review; a failed build costs a fixer plus another review. Weekly runs on a
+re-review; a failed build costs a fixer plus another review. With the default
+free research source the research agent reads a code-collected data bundle (up to
+~400 KB of prompt), and the **prompt panel adds up to `PANEL_MAX_PROMPTS` (default 30)
+extra web-search invocations of about 1–2 minutes each**, so a free run can take
+30–60 minutes longer and use markedly more quota than the nine above; lower
+`PANEL_MAX_PROMPTS` to trim it. Weekly runs on a
 Pro plan can therefore crowd out your interactive usage; **Max or API billing
 is the comfortable choice** for unattended scheduling.
 
@@ -227,17 +233,19 @@ run fails with an unrecognized-flag error, update Claude Code (`claude --version
 1. **Free research setup** <a id="free-research-setup"></a>— the default research source needs no paid account:
    1. In Google Cloud, create a project, enable the **Search Console API**, create a
       **service account**, and download its JSON key to a private location such as
-      `~/.config/seo-autopilot/` (`chmod 600`).
+      `~/.config/seo-autopilot/` (`chmod 600` the key file).
    2. In Search Console, add the service account's email as a **restricted** user on
       each property. Restricted is enough; it only reads.
    3. Optional but recommended: create a free **PageSpeed Insights API key** in the same
       Google Cloud project.
-   4. In `sites/<slug>.secrets` set `GSC_SERVICE_ACCOUNT_FILE="/absolute/path/key.json"` and
+   4. In `sites/<slug>.secrets` set `GSC_SERVICE_ACCOUNT_FILE="/absolute/path/key.json"` (must be an **absolute path**;
+      keep the key file `chmod 600`) and
       `PAGESPEED_API_KEY="…"`. Both are stripped from every agent's environment, and the
       key file's directory is denied to agents.
    5. In `sites/<slug>.conf` set `GSC_PROPERTY` (`sc-domain:example.com` or
       `https://www.example.com/`) and `BRAND_NAMES` (`|`-separated; any panel question that
-      names one of them is dropped, because it would always "find" you).
+      names one of them is dropped, because it would always "find" you). Set it to the exact
+      brand string(s), e.g. `EduSageAI|edusageai.com`; the default only guesses the domain label.
    6. Put the questions your customers ask an AI assistant in `sites/<slug>.prompts` — one
       per line, `#` for comments, gitignored. `add-site.sh` creates it with examples only.
       Keep to a few dozen; `PANEL_MAX_PROMPTS` (default 30) caps it.
@@ -393,7 +401,7 @@ Native Windows shells are not supported; run the Bash workflow inside WSL2.
 | `DOMAIN` | *required* | Public website domain, used in logs, reports, and PR titles. |
 | `REPO_PATH` | *required* | Absolute path to the dedicated local Git clone the automation edits. |
 | `RESEARCH_SOURCE` | `free` | `free` (crawl + Search Console + PageSpeed + Claude prompt panel) or `ubersuggest`. |
-| `BRAND_NAMES` | `$DOMAIN` | Pipe-separated brand strings; panel questions naming any of them are dropped. |
+| `BRAND_NAMES` | `$DOMAIN\|<first label>` (e.g. `example.com\|example`) | Pipe-separated brand strings; panel questions naming any of them are dropped. |
 | `GSC_PROPERTY` | — | Search Console property, e.g. `sc-domain:example.com` or `https://www.example.com/`. |
 | `CRAWL_MAX_PAGES` | `50` | Max pages crawled from the sitemap per run. |
 | `PANEL_MAX_PROMPTS` | `30` | Max questions asked from `sites/<slug>.prompts` per run. |

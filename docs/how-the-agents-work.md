@@ -3,7 +3,7 @@
 *A plain-language walkthrough of the multi-agent design behind SEO Autopilot — what each
 agent is allowed to do, what it hands to the next one, and where code overrules the model.*
 
-Seven narrow roles, each holding a different key. The ones that talk to the internet
+A handful of narrow roles (researcher, prompt panel, planner, category specialists, report writer, reviewer, fixers), each holding a different key. The ones that talk to the internet
 have no key to your files. The ones that edit files cannot reach the internet. Nothing ships until code —
 not an agent — says so.
 

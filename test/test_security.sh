@@ -53,6 +53,21 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ( source "$ROOT/lib/security.sh"
   tree="$(mktemp -d)"
   ( cd "$tree"; git init -q -b main; git config user.email t@t.co
+    git config user.name t; echo "AIzaSyPSIKEY_secret-123" > tracked.txt
+    git add -A; git commit -qm secret )
+  GH_TOKEN=""; SLACK_WEBHOOK_URL=""; PAGESPEED_API_KEY="AIzaSyPSIKEY_secret-123"; GITLEAKS=true; GIT=git
+  export GH_TOKEN SLACK_WEBHOOK_URL PAGESPEED_API_KEY GITLEAKS GIT
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if scan_workspace_secrets "$tree" >/dev/null 2>&1; then
+    fail "PageSpeed key in tracked source passed the secret gate"
+  else
+    pass "PageSpeed key is blocked by the secret gate"
+  fi
+)
+
+( source "$ROOT/lib/security.sh"
+  tree="$(mktemp -d)"
+  ( cd "$tree"; git init -q -b main; git config user.email t@t.co
     git config user.name t
     mkdir -p app
     printf 'BASELINE_GENERIC_FINDING\n' > app/existing.js
