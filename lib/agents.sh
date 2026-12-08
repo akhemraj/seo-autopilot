@@ -165,6 +165,13 @@ _agent_prompt() {
     log_err "missing agent prompt: $template"
     return 1
   }
+  if [[ "$role" == "panel" ]]; then
+    # The panel must behave like an ordinary assistant: the template and the
+    # question only. No run config, NOTES, domain, brand or untrusted blocks.
+    cat "$template"
+    printf '\n\nQUESTION: %s\n' "${PANEL_QUESTION:-}"
+    return 0
+  fi
   {
     cat "$template"
     printf '\n\n--- TRUSTED RUN CONFIG ---\n'
@@ -253,6 +260,9 @@ _invoke_agent() {
   local raw="$AGENT_RUN_DIR/$role${category:+-$category}.raw"
   local schema="$SEO_AUTOPILOT_HOME/commands/agents/schemas/$role.json"
   local attempt rc status max_attempts=3
+  # Only the panel role may search the web; every other role keeps WebSearch denied.
+  local disallowed="Bash,Skill,WebFetch,WebSearch,NotebookEdit"
+  [[ "$role" == "panel" ]] && disallowed="Bash,Skill,WebFetch,NotebookEdit"
   _agent_prompt "$role" "$category" > "$prompt" || return 1
   chmod 600 "$prompt"
 
@@ -265,7 +275,7 @@ _invoke_agent() {
     --permission-mode dontAsk
     --settings "$AGENT_RUN_DIR/settings.json"
     --tools "$tools"
-    --disallowedTools "Bash,Skill,WebFetch,WebSearch,NotebookEdit"
+    --disallowedTools "$disallowed"
     --output-format json
   )
   # Safe mode disables all MCP servers, including the explicit strict config.
@@ -282,6 +292,7 @@ _invoke_agent() {
       --allowedTools "${UBER_TOOLS:-mcp__ubersuggest__*}")
   else
     args+=(--mcp-config '{"mcpServers":{}}' --strict-mcp-config)
+    [[ "$role" == "panel" ]] && args+=(--allowedTools WebSearch)
   fi
 
   for (( attempt=1; attempt<=max_attempts; attempt++ )); do

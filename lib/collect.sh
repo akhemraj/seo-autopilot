@@ -396,7 +396,72 @@ EOF2
   printf '%s\n' "$entries" > "$frag" || return 1
   if [[ $failed -gt 0 ]]; then echo "$failed of $total URLs failed" >&2; else echo "$total URLs measured" >&2; fi
 }
-collect_panel()     { echo "not configured" >&2; return 3; }
+# _panel_prompts -> cleaned prompt lines (<= PANEL_MAX_PROMPTS) on stdout; brand-naming
+# lines go to $AGENT_OUTPUTS/raw/panel-dropped.txt. Nothing on stdout if there is no file.
+_panel_prompts() {
+  local file="$SEO_AUTOPILOT_HOME/sites/${SLUG:-}.prompts" dropped="$AGENT_OUTPUTS/raw/panel-dropped.txt"
+  local line low brand blow hit kept=0 max="${PANEL_MAX_PROMPTS:-30}" brands=() b
+  mkdir -p "$AGENT_OUTPUTS/raw" || return 1
+  : > "$dropped"
+  [[ -f "$file" ]] || return 0
+  local oldifs="$IFS"; IFS='|'; for b in ${BRAND_NAMES:-}; do
+    b="${b#"${b%%[![:space:]]*}"}"; b="${b%"${b##*[![:space:]]}"}"
+    [[ -n "$b" ]] && brands+=("$(printf '%s' "$b" | tr '[:upper:]' '[:lower:]')")
+  done; IFS="$oldifs"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line//$'\r'/}"
+    line="${line#"${line%%[![:space:]]*}"}"; line="${line%"${line##*[![:space:]]}"}"
+    [[ -z "$line" || "$line" == \#* ]] && continue
+    low="$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')"; hit=0
+    for blow in ${brands[@]+"${brands[@]}"}; do
+      [[ "$low" == *"$blow"* ]] && { hit=1; break; }
+    done
+    if [[ $hit == 1 ]]; then printf '%s\n' "$line" >> "$dropped"; continue; fi
+    [[ $kept -ge $max ]] && continue
+    kept=$((kept+1)); printf '%s\n' "$line"
+  done < "$file"
+}
+
+collect_panel() {
+  local frag="$1" file="$SEO_AUTOPILOT_HOME/sites/${SLUG:-}.prompts" raw="$AGENT_OUTPUTS/raw"
+  local prompts n=0 i=0 ok=0 q out results='[]' entry
+  [[ -f "$file" ]] || { echo "no prompts file" >&2; return 3; }
+  prompts="$(_panel_prompts)" || return 1
+  [[ -n "$prompts" ]] || { echo "no usable prompts" >&2; return 3; }
+  n="$(printf '%s\n' "$prompts" | grep -c .)"
+  out="$(mktemp)" || return 1
+  while IFS= read -r q; do
+    [[ -n "$q" ]] || continue
+    i=$((i+1)); log_info "panel $i/$n"
+    PANEL_QUESTION="$q"   # plain shell variable, deliberately not exported
+    if _invoke_agent panel WebSearch "$out" "$i" >/dev/null 2>&1 \
+       && entry="$(jq -c --arg p "$q" '
+         if (type == "object" and (.answer_summary | type) == "string"
+             and (.brands_in_order | type) == "array" and all(.brands_in_order[]; type == "string")
+             and (.cited_urls | type) == "array" and all(.cited_urls[]; type == "string")) then
+           {provider: "claude", prompt: $p, status: "ok",
+            answer_summary: (.answer_summary | .[0:600]),
+            brands_in_order: (.brands_in_order | map(.[0:100]) | .[0:20]),
+            cited_hosts: ([.cited_urls[]
+                | capture("^(?i:https?)://(?<h>[^/?#:@]+@)?(?<host>[^/?#:]+)") | .host | ascii_downcase]
+                | reduce .[] as $h ([]; if index($h) then . else . + [$h] end) | .[0:20])}
+         else error("schema") end' "$out" 2>/dev/null)"; then
+      ok=$((ok+1))
+    else
+      entry="$(jq -n -c --arg p "$q" '{provider:"claude",prompt:$p,status:"failed",answer_summary:"",brands_in_order:[],cited_hosts:[]}')"
+    fi
+    results="$(printf '%s' "$results" | jq -c --argjson e "$entry" '. + [$e]')" || return 1
+    rm -f "$out"
+  done <<EOF2
+$prompts
+EOF2
+  unset PANEL_QUESTION
+  rm -f "$out"
+  jq -n -c --argjson r "$results" --rawfile d "$raw/panel-dropped.txt" \
+    '{results: $r, dropped_prompts: ($d | split("\n") | map(select(length > 0)))}' > "$frag" || return 1
+  if [[ $ok -eq 0 ]]; then echo "all $n prompts failed" >&2; return 1; fi
+  echo "$ok/$n answered" >&2
+}
 
 collect_raw_data() { # out_json
   local out="$1" raw="$AGENT_OUTPUTS/raw" name rc err detail status label

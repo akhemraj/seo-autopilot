@@ -455,3 +455,90 @@ ps_urls() { sed -n 's/.*runPagespeed?url=\([^&]*\)&.*/\1/p' "$MOCK_LOG/psi_urls.
   assert_eq "$rc" "1" "pagespeed all fail is failed"
   assert_eq "$(printf '%s' "$err" | tail -n 1)" "all 1 URLs failed (HTTP 500 INTERNAL)" "pagespeed all-fail detail has no body"
 )
+
+# ---- panel ----
+pn_env() {
+  setup_mocks; PFX="$(mktemp -d)"
+  AGENT_OUTPUTS="$(mktemp -d)"; AGENT_WORKSPACE="$(mktemp -d)"; AGENT_RUN_DIR="$(mktemp -d)"
+  SEO_AUTOPILOT_HOME="$(mktemp -d)"; SLUG=demo; DOMAIN=demo.com; SLEEP=true
+  BRAND_NAMES="EduSageAI|edusageai.com"; PANEL_MAX_PROMPTS=30; NOTES="secret-notes"
+  UBERSUGGEST_TARGET=t; SEO_RUN_DATE=2026-01-01; EDITABLE_GLOBS=x; EXCLUDE_GLOBS=y
+  MAX_FILES=1; MAX_NEW_PAGES=1; MAX_DIFF_LINES=1
+  mkdir -p "$SEO_AUTOPILOT_HOME/sites" "$SEO_AUTOPILOT_HOME/commands"
+  cp -R "$COLLECT_HOME/commands/agents" "$SEO_AUTOPILOT_HOME/commands/agents"
+  echo '{}' > "$AGENT_RUN_DIR/settings.json"
+  PROMPTS="$SEO_AUTOPILOT_HOME/sites/$SLUG.prompts"
+  CLAUDE="$MOCK_BIN/claude"
+  make_mock claude '
+n=""; prev=""; for a in "$@"; do [[ "$prev" == --name ]] && n="$a"; prev="$a"; done
+touch "'"$MOCK_LOG"'/prompt-$n"
+if [[ -n "${PANEL_FAIL:-}" && "$n" == "seo-panel-$PANEL_FAIL" ]]; then exit 1; fi
+echo "{\"structured_output\":{\"answer_summary\":\"Try Foo then Bar\",\"brands_in_order\":[\"Foo\",\"Bar\"],\"cited_urls\":[\"https://www.A.com/x?y\",\"junk\",\"http://B.org/\",\"https://www.a.com/z\"]}}"'
+  export AGENT_OUTPUTS AGENT_WORKSPACE AGENT_RUN_DIR SEO_AUTOPILOT_HOME SLUG DOMAIN SLEEP BRAND_NAMES PANEL_MAX_PROMPTS NOTES \
+    UBERSUGGEST_TARGET SEO_RUN_DATE EDITABLE_GLOBS EXCLUDE_GLOBS MAX_FILES MAX_NEW_PAGES MAX_DIFF_LINES CLAUDE
+  source "$COLLECT_HOME/lib/log.sh"; source "$COLLECT_HOME/lib/agents.sh"; source "$COLLECT"
+  FRAG="$AGENT_OUTPUTS/raw/panel.json"; mkdir -p "$AGENT_OUTPUTS/raw"
+}
+( pn_env
+  printf 'Best tutoring app?\n' > "$PROMPTS"
+  collect_panel "$FRAG" >/dev/null 2>&1 || true
+  p="$(mock_stdin claude)"
+  assert_contains "$p" "Best tutoring app?" "panel prompt carries the question"
+  assert_contains "$p" "QUESTION:" "panel prompt has QUESTION marker"
+  for bad in "DOMAIN=" "NOTES=" "TRUSTED RUN CONFIG" "secret-notes" "EduSageAI" "edusageai.com" "demo.com"; do
+    assert_not_contains "$p" "$bad" "panel prompt carries no run config ($bad)"
+  done
+)
+( pn_env
+  printf 'Q one\n' > "$PROMPTS"
+  collect_panel "$FRAG" >/dev/null 2>&1 || true
+  a="$(mock_calls claude)"
+  assert_contains "$a" "--tools WebSearch" "panel gets --tools WebSearch"
+  assert_contains "$a" "--allowedTools WebSearch" "panel allows WebSearch"
+  assert_contains "$a" "--safe-mode" "panel runs safe-mode"
+  assert_contains "$a" "--strict-mcp-config" "panel strict mcp"
+  assert_contains "$a" "--disallowedTools Bash,Skill,WebFetch,NotebookEdit" "panel disallow list lacks WebSearch"
+  assert_not_contains "$a" "WebFetch,WebSearch" "panel disallow has no WebSearch"
+  : > "$MOCK_LOG/claude.log"
+  echo '{"findings":[],"tasks":[]}' > "$AGENT_OUTPUTS/findings.json"
+  _invoke_agent plan "" "$AGENT_OUTPUTS/plan-out.json" >/dev/null 2>&1 || true
+  a="$(mock_calls claude)"
+  assert_contains "$a" "--disallowedTools Bash,Skill,WebFetch,WebSearch,NotebookEdit" "other roles still disallow WebSearch"
+  assert_not_contains "$a" "--allowedTools" "other roles gain no allowedTools"
+)
+( pn_env
+  { printf '# comment\r\n\r\n   \r\nIs EduSageAI good?\r\n  Is EDUSAGEAI.COM legit  \r\n'
+    for i in $(seq 1 35); do printf 'Question %s?\r\n' "$i"; done; } > "$PROMPTS"
+  collect_panel "$FRAG" >/dev/null 2>&1 || true
+  assert_eq "$(jq '.results|length' "$FRAG")" "30" "prompt cap of 30 applied"
+  assert_eq "$(jq -c '.dropped_prompts' "$FRAG")" '["Is EduSageAI good?","Is EDUSAGEAI.COM legit"]' "brand lines dropped and reported"
+  assert_eq "$(jq -r '.results[0].prompt' "$FRAG")" "Question 1?" "first kept prompt"
+  assert_eq "$(grep -c $'\r' "$FRAG" || true)" "0" "no CR in fragment"
+  assert_eq "$(jq -r '[.results[].prompt|contains("\r")]|any' "$FRAG")" "false" "no CR in prompts"
+  assert_eq "$(ls "$MOCK_LOG" | grep -c '^prompt-seo-panel-')" "30" "30 agents invoked"
+  assert_contains "$(cat "$AGENT_OUTPUTS/raw/panel-dropped.txt")" "Is EduSageAI good?" "dropped file written"
+)
+( pn_env
+  printf 'Q1\nQ2\nQ3\n' > "$PROMPTS"
+  rc=0; collect_panel "$FRAG" 2>/dev/null || rc=$?
+  assert_eq "$(jq -c '.results[0]|{provider,status,cited_hosts,brands_in_order}' "$FRAG")" \
+    '{"provider":"claude","status":"ok","cited_hosts":["www.a.com","b.org"],"brands_in_order":["Foo","Bar"]}' "cited urls become hosts"
+)
+( pn_env
+  printf 'Q1\nQ2\nQ3\n' > "$PROMPTS"; PANEL_FAIL=2; export PANEL_FAIL
+  rc=0; err="$(collect_panel "$FRAG" 2>&1)" || rc=$?
+  assert_eq "$rc" "0" "one failed prompt: collector ok"
+  assert_eq "$(jq -c '.results[1]|{status,answer_summary,brands_in_order,cited_hosts}' "$FRAG")" \
+    '{"status":"failed","answer_summary":"","brands_in_order":[],"cited_hosts":[]}' "failed prompt recorded empty"
+  assert_eq "$(jq -r '.results[2].status' "$FRAG")" "ok" "later prompts kept"
+  assert_eq "$(printf '%s' "$err" | tail -n 1)" "2/3 answered" "panel detail"
+)
+( pn_env
+  printf 'Q1\n' > "$PROMPTS"; PANEL_FAIL=1; export PANEL_FAIL
+  rc=0; collect_panel "$FRAG" >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" "1" "all prompts failed is failed"
+)
+( pn_env
+  rc=0; collect_panel "$FRAG" >/dev/null 2>&1 || rc=$?
+  assert_eq "$rc" "3" "skipped without prompts file"
+)
