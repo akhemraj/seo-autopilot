@@ -329,7 +329,73 @@ collect_gsc() {
 }
 
 # Later tasks replace these stubs.
-collect_pagespeed() { echo "not configured" >&2; return 3; }
+# _pagespeed_urls -> up to 5 distinct URLs, one per line: homepage, top GSC pages by clicks, then crawled HTML 200 pages
+_pagespeed_urls() {
+  local raw="$AGENT_OUTPUTS/raw" home="https://$DOMAIN/" gsc='[]' crawl='[]'
+  if [[ -f "$raw/crawl.json" ]]; then
+    home="$(jq -r '.pages[0].url // empty' "$raw/crawl.json" 2>/dev/null)"; home="${home:-https://$DOMAIN/}"
+    crawl="$(jq -c '[(.pages // [])[] | select(.status == 200 and ((.content_type // "") | test("html"; "i"))) | .url]' "$raw/crawl.json" 2>/dev/null)" || crawl='[]'
+  fi
+  if [[ -f "$raw/gsc.json" ]]; then
+    gsc="$(jq -c '[(.pages // []) | sort_by(-.clicks)[] | .page]' "$raw/gsc.json" 2>/dev/null)" || gsc='[]'
+  fi
+  jq -n -r --arg h "$home" --argjson g "${gsc:-[]}" --argjson c "${crawl:-[]}" \
+    '([$h] + $g + $c) | map(select(type == "string" and length > 0)) | reduce .[] as $u ([]; if index($u) then . else . + [$u] end) | .[0:5][]'
+}
+
+# _pagespeed_run <url> <out_file> -> PSI response in out_file; error label on stderr. Key only via stdin config.
+_pagespeed_run() {
+  local url code attempt=0 label
+  url="https://www.googleapis.com/pagespeedonline/v5/runPagespeed?url=$(jq -rn --arg u "$1" '$u|@uri')&strategy=mobile"
+  [[ -n "${PAGESPEED_API_KEY:-}" ]] && url="$url&key=$(jq -rn --arg k "$PAGESPEED_API_KEY" '$k|@uri')"
+  while :; do
+    code="$(printf 'url = "%s"\n' "$(_gsc_cq "$url")" | "$CURL" -sS --max-time 120 -o "$2" -w '%{http_code}' --config - 2>/dev/null)" || code=000
+    case "$code" in
+      200) return 0 ;;
+      429|5??) if [[ $attempt -lt 3 ]]; then attempt=$((attempt+1)); "${SLEEP:-sleep}" $((attempt*5)); continue; fi ;;
+    esac
+    label="$(_gsc_errlabel "$2")"
+    echo "HTTP $code${label:+ $label}" >&2
+    return 1
+  done
+}
+
+collect_pagespeed() {
+  local frag="$1" tmp urls u out entries='[]' entry total=0 failed=0 reason=""
+  urls="$(_pagespeed_urls)" || return 1
+  [[ -n "$urls" ]] || { echo "no URLs to measure" >&2; return 1; }
+  tmp="$(mktemp -d)" || return 1
+  out="$tmp/resp.json"
+  while IFS= read -r u; do
+    [[ -n "$u" ]] || continue
+    total=$((total+1))
+    if reason="$(_pagespeed_run "$u" "$out" 2>&1)" \
+       && entry="$(jq -c --arg u "$u" '
+         def fieldv($k): .loadingExperience.metrics[$k].percentile? // null;
+         (.lighthouseResult.audits // {}) as $a
+         | fieldv("LARGEST_CONTENTFUL_PAINT_MS") as $flcp
+         | {url: $u,
+            score: (((.lighthouseResult.categories.performance.score // 0) * 100) | round),
+            lcp_ms: (if $flcp != null then $flcp else (($a["largest-contentful-paint"].numericValue // 0) | round) end),
+            inp_ms: fieldv("INTERACTION_TO_NEXT_PAINT"),
+            cls: (if $flcp != null and fieldv("CUMULATIVE_LAYOUT_SHIFT_SCORE") != null then fieldv("CUMULATIVE_LAYOUT_SHIFT_SCORE") / 100
+                  else ($a["cumulative-layout-shift"].numericValue // 0) end),
+            field: ($flcp != null),
+            failing_audits: ([$a[] | select((.score | type) == "number" and .score < 0.9 and .title != null) | {t: .title, s: .score}]
+                             | sort_by([.s, .t]) | .[0:5] | map(.t))}' "$out" 2>/dev/null)"; then
+      entries="$(printf '%s' "$entries" | jq -c --argjson e "$entry" '. + [$e]')"
+    else
+      failed=$((failed+1)); [[ "$reason" == HTTP* ]] || reason="response was not valid JSON"
+    fi
+    rm -f "$out"
+  done <<EOF2
+$urls
+EOF2
+  rm -rf "$tmp"
+  if [[ $failed -ge $total ]]; then echo "all $total URLs failed ($reason)" >&2; return 1; fi
+  printf '%s\n' "$entries" > "$frag" || return 1
+  if [[ $failed -gt 0 ]]; then echo "$failed of $total URLs failed" >&2; else echo "$total URLs measured" >&2; fi
+}
 collect_panel()     { echo "not configured" >&2; return 3; }
 
 collect_raw_data() { # out_json

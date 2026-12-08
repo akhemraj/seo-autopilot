@@ -155,6 +155,7 @@ crawl_env() {
 )
 ( crawl_env
   fx demo.com / "$(pg Home)"
+  collect_pagespeed() { return 3; }  # isolate from the real PageSpeed collector
   rc=0; collect_raw_data "$AGENT_OUTPUTS/raw-data.json" 2>/dev/null || rc=$?
   assert_eq "$rc" "0" "merge: crawl ok + rest skipped returns 0"
   assert_eq "$(jq '.sources|length' "$AGENT_OUTPUTS/raw-data.json")" "4" "merge: four sources"
@@ -365,4 +366,92 @@ IMPL
   rc=0; out="$(collect_gsc "$FRAG" 2>&1)" || rc=$?
   assert_eq "$rc" "0" "gsc retries 429 then succeeds"
   assert_contains "$out" "slept 5" "gsc backoff attempt*5"
+)
+
+# ---- PageSpeed ----
+# curl mock: serves $PFX/resp.json (or $PFX/field.json for urls containing FIELDURL); urls containing
+# FAILURL answer 429; every requested url is logged to psi_urls.log.
+ps_env() {
+  setup_mocks; PFX="$(mktemp -d)"
+  AGENT_OUTPUTS="$(mktemp -d)"; SEO_AUTOPILOT_HOME="$COLLECT_HOME"; DOMAIN=demo.com; SLEEP=true
+  unset PAGESPEED_API_KEY
+  export PFX AGENT_OUTPUTS SEO_AUTOPILOT_HOME DOMAIN SLEEP
+  source "$COLLECT_HOME/lib/log.sh"; source "$COLLECT"
+  FRAG="$AGENT_OUTPUTS/raw/pagespeed.json"; mkdir -p "$AGENT_OUTPUTS/raw"
+  cat > "$PFX/resp.json" <<'J'
+{"lighthouseResult":{"categories":{"performance":{"score":0.62}},"audits":{
+ "largest-contentful-paint":{"numericValue":3100.4,"score":0.5,"title":"Largest Contentful Paint","scoreDisplayMode":"numeric"},
+ "cumulative-layout-shift":{"numericValue":0.123,"score":0.9,"title":"CLS","scoreDisplayMode":"numeric"},
+ "a1":{"title":"A1","score":0.1,"scoreDisplayMode":"numeric"},"a2":{"title":"A2","score":0.2,"scoreDisplayMode":"numeric"},
+ "a3":{"title":"A3","score":0.3,"scoreDisplayMode":"numeric"},"a4":{"title":"A4","score":0.4,"scoreDisplayMode":"numeric"},
+ "a5":{"title":"A5","score":0.5,"scoreDisplayMode":"numeric"},"a6":{"title":"A6","score":0.6,"scoreDisplayMode":"numeric"},
+ "ok":{"title":"Fine","score":1,"scoreDisplayMode":"binary"},"info":{"title":"Info","score":null,"scoreDisplayMode":"informative"}}}}
+J
+  jq '.loadingExperience={metrics:{LARGEST_CONTENTFUL_PAINT_MS:{percentile:2500},INTERACTION_TO_NEXT_PAINT:{percentile:180},CUMULATIVE_LAYOUT_SHIFT_SCORE:{percentile:7}}}' "$PFX/resp.json" > "$PFX/field.json"
+  cat > "$MOCK_BIN/curl" <<IMPL
+#!/usr/bin/env bash
+echo "\$@" >> "$MOCK_LOG/curl.log"
+cfg="\$(cat)"; printf '%s\n' "\$cfg" >> "$MOCK_LOG/curl.stdin.log"
+ofile=""; while [[ \$# -gt 0 ]]; do case "\$1" in -o) ofile="\$2"; shift 2;; *) shift;; esac; done
+url="\$(printf '%s\n' "\$cfg" | sed -n 's/^url = "\(.*\)"\$/\1/p')"
+echo "\$url" >> "$MOCK_LOG/psi_urls.log"
+if [[ -n "\${FAILURL:-}" && "\$url" == *"\$FAILURL"* ]]; then echo '{"error":{"status":"RESOURCE_EXHAUSTED","message":"body"}}' > "\$ofile"; printf 429; exit 0; fi
+if [[ "\${FAILALL:-}" == 1 ]]; then echo '{"error":{"status":"INTERNAL"}}' > "\$ofile"; printf 500; exit 0; fi
+if [[ -n "\${FIELDURL:-}" && "\$url" == *"\$FIELDURL"* ]]; then cp "$PFX/field.json" "\$ofile"; else cp "$PFX/resp.json" "\$ofile"; fi
+printf 200
+IMPL
+  chmod +x "$MOCK_BIN/curl"
+}
+ps_urls() { sed -n 's/.*runPagespeed?url=\([^&]*\)&.*/\1/p' "$MOCK_LOG/psi_urls.log" | sed -e 's/%3A/:/g' -e 's/%2F/\//g'; }
+
+( ps_env
+  jq -n '{pages:[{page:"https://demo.com/a",clicks:5},{page:"https://demo.com/",clicks:99},{page:"https://demo.com/b",clicks:50},{page:"https://demo.com/c",clicks:20},{page:"https://demo.com/d",clicks:10},{page:"https://demo.com/e",clicks:1}]}' > "$AGENT_OUTPUTS/raw/gsc.json"
+  rc=0; err="$(collect_pagespeed "$FRAG" 2>&1)" || rc=$?
+  assert_eq "$rc" "0" "pagespeed ok with gsc"
+  assert_eq "$(ps_urls | tr '\n' ' ')" "https://demo.com/ https://demo.com/b https://demo.com/c https://demo.com/d https://demo.com/a " "pagespeed: homepage + top gsc pages, deduped"
+  assert_eq "$(printf '%s' "$err" | tail -n 1)" "5 URLs measured" "pagespeed summary line"
+  assert_eq "$(jq -c '.[0]' "$FRAG")" '{"url":"https://demo.com/","score":62,"lcp_ms":3100,"inp_ms":null,"cls":0.123,"field":false,"failing_audits":["A1","A2","A3","A4","A5"]}' "pagespeed lab entry shape"
+  assert_contains "$(mock_calls curl)" "--config -" "pagespeed uses --config -"
+)
+( ps_env
+  jq -n '{pages:[{url:"https://www.demo.com/",requested_url:"https://demo.com/",status:200,content_type:"text/html"},
+    {url:"https://www.demo.com/x",status:200,content_type:"text/html; charset=utf-8"},{url:"https://www.demo.com/img.png",status:200,content_type:"image/png"},
+    {url:"https://www.demo.com/gone",status:404,content_type:"text/html"},{url:"https://www.demo.com/y",status:200,content_type:"text/html"},
+    {url:"https://www.demo.com/z",status:200,content_type:"text/html"},{url:"https://www.demo.com/w",status:200,content_type:"text/html"},
+    {url:"https://www.demo.com/v",status:200,content_type:"text/html"}]}' > "$AGENT_OUTPUTS/raw/crawl.json"
+  rc=0; collect_pagespeed "$FRAG" 2>/dev/null || rc=$?
+  assert_eq "$rc" "0" "pagespeed ok with crawl fallback"
+  assert_eq "$(ps_urls | tr '\n' ' ')" "https://www.demo.com/ https://www.demo.com/x https://www.demo.com/y https://www.demo.com/z https://www.demo.com/w " "pagespeed fallback: crawl order, html 200 only"
+)
+( ps_env
+  rc=0; collect_pagespeed "$FRAG" 2>/dev/null || rc=$?
+  assert_eq "$rc" "0" "pagespeed ok with nothing earlier"
+  assert_eq "$(ps_urls | tr '\n' ' ')" "https://demo.com/ " "pagespeed: homepage only without gsc/crawl"
+)
+( ps_env; PAGESPEED_API_KEY=psk; export PAGESPEED_API_KEY
+  collect_pagespeed "$FRAG" 2>/dev/null || true
+  assert_not_contains "$(mock_calls curl)" "psk" "pagespeed key not on argv"
+  assert_contains "$(mock_stdin curl)" "key=psk" "pagespeed key passed via stdin config"
+  assert_not_contains "$(cat "$FRAG")" "psk" "pagespeed key not in fragment"
+)
+( ps_env; FIELDURL=nothing; export FIELDURL
+  jq -n '{pages:[{page:"https://demo.com/f",clicks:5}]}' > "$AGENT_OUTPUTS/raw/gsc.json"
+  FIELDURL="%2Ff"; export FIELDURL
+  collect_pagespeed "$FRAG" 2>/dev/null || true
+  assert_eq "$(jq -c '.[1]|{field,lcp_ms,inp_ms,cls}' "$FRAG")" '{"field":true,"lcp_ms":2500,"inp_ms":180,"cls":0.07}' "pagespeed prefers field data"
+  assert_eq "$(jq -c '.[0]|{field,lcp_ms}' "$FRAG")" '{"field":false,"lcp_ms":3100}' "pagespeed lab values without field data"
+)
+( ps_env
+  jq -n '{pages:[{page:"https://demo.com/a",clicks:5},{page:"https://demo.com/b",clicks:4},{page:"https://demo.com/c",clicks:3},{page:"https://demo.com/d",clicks:2}]}' > "$AGENT_OUTPUTS/raw/gsc.json"
+  FAILURL="%2Fb"; export FAILURL
+  rc=0; err="$(collect_pagespeed "$FRAG" 2>&1)" || rc=$?
+  assert_eq "$rc" "0" "pagespeed partial failure still ok"
+  assert_eq "$(jq length "$FRAG")" "4" "pagespeed omits the failed url"
+  assert_eq "$(printf '%s' "$err" | tail -n 1)" "1 of 5 URLs failed" "pagespeed partial detail"
+  assert_eq "$(grep -c '%2Fb' "$MOCK_LOG/psi_urls.log")" "4" "pagespeed retries 429 (1 + 3 retries)"
+)
+( ps_env; FAILALL=1; export FAILALL
+  rc=0; err="$(collect_pagespeed "$FRAG" 2>&1)" || rc=$?
+  assert_eq "$rc" "1" "pagespeed all fail is failed"
+  assert_eq "$(printf '%s' "$err" | tail -n 1)" "all 1 URLs failed (HTTP 500 INTERNAL)" "pagespeed all-fail detail has no body"
 )
