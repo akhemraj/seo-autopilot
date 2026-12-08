@@ -206,3 +206,163 @@ crawl_env() {
   assert_eq "$(jq -r '.sources[0].status + "/" + .sources[0].detail' "$AGENT_OUTPUTS/raw-data.json")" "failed/invalid fragment" "invalid fragment marked failed"
   assert_eq "$(jq 'has("crawl")' "$AGENT_OUTPUTS/raw-data.json")" "false" "invalid fragment not merged"
 )
+
+# ---------------------------------------------------------------- Search Console
+GSC_KEY_DIR="$(mktemp -d)"
+openssl genrsa -out "$GSC_KEY_DIR/pk.pem" 2048 2>/dev/null
+jq -n --rawfile k "$GSC_KEY_DIR/pk.pem" '{client_email:"sa@demo.iam.gserviceaccount.com",private_key:$k}' > "$GSC_KEY_DIR/sa.json"
+
+# curl mock: reads the --config on stdin itself; token endpoint answers MOCK_TOKEN_STATUS (default 200);
+# query endpoint serves $GFX/<dimensions joined by ->_<startDate>.json (404 if absent).
+write_gsc_curl() {
+  cat > "$MOCK_BIN/curl" <<IMPL
+#!/usr/bin/env bash
+echo "\$@" >> "$MOCK_LOG/curl.log"
+cfg="\$(cat)"; printf '%s\n' "\$cfg" >> "$MOCK_LOG/curl.stdin.log"
+ofile=""; while [[ \$# -gt 0 ]]; do case "\$1" in -o) ofile="\$2"; shift 2;; *) shift;; esac; done
+url="\$(printf '%s\n' "\$cfg" | sed -n 's/^url = "\(.*\)"\$/\1/p')"
+data="\$(printf '%s\n' "\$cfg" | sed -n 's/^data = "\(.*\)"\$/\1/p' | sed 's/\\\\"/"/g')"
+echo "\$url" >> "$MOCK_LOG/gsc_urls.log"
+if [[ "\$url" == *oauth2* ]]; then
+  echo "\$data" >> "$MOCK_LOG/token_req.log"
+  st="\${MOCK_TOKEN_STATUS:-200}"
+  if [[ "\$st" == 200 ]]; then echo '{"access_token":"tok-SECRET-123","expires_in":3600}' > "\$ofile"; else echo '{"error":"invalid_grant","error_description":"Bad stuff with body text"}' > "\$ofile"; fi
+  printf '%s' "\$st"; exit 0
+fi
+echo "\$data" >> "$MOCK_LOG/query_req.log"
+key="\$(echo "\$data" | jq -r '(.dimensions|join("-")) + "_" + .startDate')"
+f="$GFX/\$key.json"
+if [[ -f "\$f" ]]; then cp "\$f" "\$ofile"; printf '200'; else echo '{"error":{"status":"NOT_FOUND","message":"secret body"}}' > "\$ofile"; printf '404'; fi
+IMPL
+  chmod +x "$MOCK_BIN/curl"
+}
+gsc_env() {
+  setup_mocks; GFX="$(mktemp -d)"; write_gsc_curl
+  AGENT_OUTPUTS="$(mktemp -d)"; SEO_AUTOPILOT_HOME="$COLLECT_HOME"; DOMAIN=demo.com
+  SEO_RUN_DATE=2026-12-08; GSC_PROPERTY="sc-domain:demo.com"; GSC_SERVICE_ACCOUNT_FILE="$GSC_KEY_DIR/sa.json"
+  SLEEP=true
+  export GFX AGENT_OUTPUTS SEO_AUTOPILOT_HOME DOMAIN SEO_RUN_DATE GSC_PROPERTY GSC_SERVICE_ACCOUNT_FILE SLEEP
+  source "$COLLECT_HOME/lib/log.sh"; source "$COLLECT"
+  FRAG="$AGENT_OUTPUTS/raw/gsc.json"; mkdir -p "$AGENT_OUTPUTS/raw"
+}
+gfx() { printf '%s' "$2" > "$GFX/$1.json"; } # name rows-json
+grow() { # key... clicks impressions ctr position -> row (keys given as one JSON array)
+  jq -n -c --argjson k "$1" --argjson c "$2" --argjson i "$3" --argjson t "$4" --argjson p "$5" \
+    '{keys:$k,clicks:$c,impressions:$i,ctr:$t,position:$p}'
+}
+grows() { local o="" r; for r in "$@"; do o="$o${o:+,}$r"; done; printf '{"rows":[%s]}' "$o"; }
+
+# skipped without property / key file
+( gsc_env; GSC_PROPERTY=""
+  rc=0; collect_gsc "$FRAG" 2>/dev/null || rc=$?
+  assert_eq "$rc" "3" "gsc skipped without property"
+  assert_eq "$(mock_calls curl)" "" "gsc skipped: curl never called"
+)
+( gsc_env; GSC_SERVICE_ACCOUNT_FILE=""
+  rc=0; collect_gsc "$FRAG" 2>/dev/null || rc=$?
+  assert_eq "$rc" "3" "gsc skipped without key file setting"
+)
+( gsc_env; GSC_SERVICE_ACCOUNT_FILE="$GSC_KEY_DIR/nope.json"
+  rc=0; err="$(collect_gsc "$FRAG" 2>&1)" || rc=$?
+  assert_eq "$rc" "1" "gsc failed when key file missing"
+  assert_contains "$err" "not readable" "gsc missing key file has readable detail"
+  assert_eq "$(mock_calls curl)" "" "gsc missing key: curl never called"
+)
+
+# full fixture run
+gsc_fixture() {
+  gfx query_2026-11-08 "$(grows \
+    "$(grow '["striker"]' 20 1000 0.02 8)" \
+    "$(grow '["lowctr"]' 10 500 0.02 2)" \
+    "$(grow '["top"]' 300 1000 0.30 1)" \
+    "$(grow '["tiny"]' 1 50 0.02 6)" \
+    "$(grow '["cannib"]' 5 120 0.04 12)")"
+  gfx query_2026-10-11 "$(grows "$(grow '["striker"]' 18 900 0.02 9)")"
+  gfx page_2026-11-08 "$(grows \
+    "$(grow '["https://demo.com/a"]' 40 2000 0.02 5)" \
+    "$(grow '["https://demo.com/b"]' 100 2000 0.05 3)")"
+  gfx page_2026-10-11 "$(grows \
+    "$(grow '["https://demo.com/a"]' 100 2100 0.05 4)" \
+    "$(grow '["https://demo.com/b"]' 98 2000 0.05 3)")"
+  gfx query-page_2026-11-08 "$(grows \
+    "$(grow '["cannib","https://demo.com/a"]' 3 70 0.04 12)" \
+    "$(grow '["cannib","https://demo.com/b"]' 2 50 0.04 13)" \
+    "$(grow '["striker","https://demo.com/a"]' 20 1000 0.02 8)")"
+  gfx query-page_2026-10-11 '{}'
+}
+
+( gsc_env; gsc_fixture
+  rc=0; err="$(collect_gsc "$FRAG" 2>&1)" || rc=$?
+  assert_eq "$rc" "0" "gsc collect ok"
+  assert_eq "$(printf '%s' "$err" | tail -n 1)" "5 queries, 2 pages" "gsc last stderr line is summary"
+  assert_eq "$(jq -c '[.current,.previous]' "$FRAG")" \
+    '[{"start":"2026-11-08","end":"2026-12-05"},{"start":"2026-10-11","end":"2026-11-07"}]' "gsc date windows"
+  assert_contains "$(cat "$MOCK_LOG/gsc_urls.log")" "sc-domain%3Ademo.com/searchAnalytics/query" "gsc property is URL-encoded"
+  assert_eq "$(jq -r '.queries[]|select(.query=="striker")|.prev_clicks' "$FRAG")" "18" "gsc prev_clicks joined by key"
+  assert_eq "$(jq -c '[.signals.striking_distance[].query]' "$FRAG")" '["striker"]' "gsc one striking-distance query"
+  assert_eq "$(jq -c '[.signals.low_ctr[].query]' "$FRAG")" '["lowctr"]' "gsc one low-CTR query"
+  assert_eq "$(jq -c '[.signals.declining[].page]' "$FRAG")" '["https://demo.com/a"]' "gsc one declining page"
+  assert_eq "$(jq -c '.signals.cannibalisation' "$FRAG")" '[{"query":"cannib","pages":["https://demo.com/a","https://demo.com/b"]}]' "gsc one cannibalised query with 2 pages"
+  assert_eq "$(jq -r 'keys|join(",")' "$FRAG")" "current,pages,previous,queries,signals" "gsc fragment layout"
+  # token handling
+  assert_not_contains "$(mock_calls curl)" "Bearer" "gsc: no Bearer on argv"
+  assert_not_contains "$(mock_calls curl)" "tok-SECRET-123" "gsc: token not on argv"
+  assert_not_contains "$(mock_calls curl)" "BEGIN" "gsc: key not on argv"
+  assert_contains "$(mock_stdin curl)" "Authorization: Bearer tok-SECRET-123" "gsc: token passed via --config stdin"
+  assert_not_contains "$(cat "$FRAG")" "tok-SECRET-123" "gsc: token not in fragment"
+  # JWT claims
+  jwt="$(sed 's/.*assertion=//' "$MOCK_LOG/token_req.log" | head -n 1)"
+  b64d() { local s="$1"; s="$(printf '%s' "$s" | tr '_-' '/+')"; while (( ${#s} % 4 )); do s="$s="; done; printf '%s' "$s" | openssl base64 -d -A; }
+  claims="$(b64d "$(printf '%s' "$jwt" | cut -d. -f2)")"
+  assert_eq "$(printf '%s' "$claims" | jq -r .scope)" "https://www.googleapis.com/auth/webmasters.readonly" "jwt scope"
+  assert_eq "$(printf '%s' "$claims" | jq -r .aud)" "https://oauth2.googleapis.com/token" "jwt aud"
+  assert_eq "$(printf '%s' "$claims" | jq -r '.exp - .iat')" "3600" "jwt exp - iat"
+  assert_eq "$(printf '%s' "$claims" | jq -r .iss)" "sa@demo.iam.gserviceaccount.com" "jwt iss"
+  # signature verifies
+  printf '%s' "$(printf '%s' "$jwt" | cut -d. -f1,2)" > "$GSC_KEY_DIR/in"
+  b64d "$(printf '%s' "$jwt" | cut -d. -f3)" > "$GSC_KEY_DIR/sig"
+  openssl rsa -in "$GSC_KEY_DIR/pk.pem" -pubout -out "$GSC_KEY_DIR/pub.pem" 2>/dev/null
+  assert_eq "$(openssl dgst -sha256 -verify "$GSC_KEY_DIR/pub.pem" -signature "$GSC_KEY_DIR/sig" "$GSC_KEY_DIR/in" 2>&1)" "Verified OK" "jwt signature verifies"
+)
+
+# no rows is ok
+( gsc_env
+  for k in query_2026-11-08 query_2026-10-11 page_2026-11-08 page_2026-10-11 query-page_2026-11-08 query-page_2026-10-11; do gfx $k '{}'; done
+  rc=0; err="$(collect_gsc "$FRAG" 2>&1)" || rc=$?
+  assert_eq "$rc" "0" "gsc no rows is ok"
+  assert_eq "$(jq -c '.queries' "$FRAG")" "[]" "gsc no rows: queries empty"
+  assert_eq "$(jq -c '.signals|map(.)' "$FRAG")" "[[],[],[],[]]" "gsc no rows: signals empty"
+)
+
+# token error
+( gsc_env; MOCK_TOKEN_STATUS=401; export MOCK_TOKEN_STATUS
+  rc=0; err="$(collect_gsc "$FRAG" 2>&1)" || rc=$?
+  assert_eq "$rc" "1" "gsc token error failed"
+  assert_eq "$(printf '%s' "$err" | tail -n 1)" "token request failed (HTTP 401 invalid_grant)" "gsc token error detail"
+  assert_not_contains "$err" "Bad stuff" "gsc token error does not copy body"
+)
+
+# query API error: status only, no body
+( gsc_env
+  rc=0; err="$(collect_gsc "$FRAG" 2>&1)" || rc=$?
+  assert_eq "$rc" "1" "gsc query error failed"
+  assert_eq "$(printf '%s' "$err" | tail -n 1)" "search analytics request failed (HTTP 404 NOT_FOUND)" "gsc query error detail"
+)
+
+# retry on 429
+( gsc_env; gsc_fixture
+  cp "$MOCK_BIN/curl" "$MOCK_BIN/curl_real"
+  cat > "$MOCK_BIN/curl" <<IMPL
+#!/usr/bin/env bash
+n=\$(cat "$MOCK_LOG/n" 2>/dev/null || echo 0)
+cfg="\$(cat)"; if [[ "\$cfg" == *searchAnalytics* && \$n -lt 2 ]]; then
+  echo \$((n+1)) > "$MOCK_LOG/n"; of=""; while [[ \$# -gt 0 ]]; do [[ "\$1" == -o ]] && of="\$2"; shift; done
+  echo '{"error":{"status":"RESOURCE_EXHAUSTED"}}' > "\$of"; printf 429; exit 0
+fi
+printf '%s\n' "\$cfg" | exec "$MOCK_BIN/curl_real" "\$@"
+IMPL
+  printf '#!/usr/bin/env bash\necho "slept $1"\n' > "$MOCK_BIN/fakesleep"; chmod +x "$MOCK_BIN/fakesleep"; SLEEP="$MOCK_BIN/fakesleep"; export SLEEP
+  rc=0; out="$(collect_gsc "$FRAG" 2>&1)" || rc=$?
+  assert_eq "$rc" "0" "gsc retries 429 then succeeds"
+  assert_contains "$out" "slept 5" "gsc backoff attempt*5"
+)

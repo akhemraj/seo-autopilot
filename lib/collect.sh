@@ -190,8 +190,145 @@ _collect_add_page() {
   rm -f "$tmp/body" "$tmp/hdr"
 }
 
+# ---------------------------------------------------------------- Search Console
+# Tunables (all GSC thresholds live here).
+GSC_STRIKING_MIN_POS=4
+GSC_STRIKING_MAX_POS=20
+GSC_DECLINE_PCT=30
+GSC_DECLINE_MIN_PREV_CLICKS=10
+GSC_LOW_CTR_MIN_IMPRESSIONS=100
+GSC_LOW_CTR_FACTOR=0.5
+# Expected CTR by rounded position (index 0 = position 1 ... 20); beyond 20 uses the last value.
+GSC_EXPECTED_CTR='[0.30,0.15,0.10,0.07,0.05,0.04,0.03,0.025,0.02,0.018,0.012,0.010,0.009,0.008,0.007,0.006,0.005,0.005,0.004,0.004]'
+GSC_SCOPE="https://www.googleapis.com/auth/webmasters.readonly"
+GSC_TOKEN_URL="https://oauth2.googleapis.com/token"
+
+# _date_minus <yyyy-mm-dd> <days> -> yyyy-mm-dd (BSD date, GNU fallback)
+_date_minus() {
+  "${DATE:-date}" -j -v-"$2"d -f %Y-%m-%d "$1" +%Y-%m-%d 2>/dev/null \
+    || "${DATE:-date}" -d "$1 - $2 days" +%Y-%m-%d
+}
+
+_gsc_b64url() { "${OPENSSL:-openssl}" base64 -A | tr '+/' '-_' | tr -d '=\n'; }
+
+# curl config values are double-quoted: escape backslash and quote.
+_gsc_cq() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+
+# short, safe error label from a response file: Google's error status (or OAuth error code)
+_gsc_errlabel() {
+  jq -r '(if (.error|type)=="object" then .error.status elif (.error|type)=="string" then .error else "" end)
+         | if type=="string" and test("^[A-Za-z0-9_]{1,40}$") then . else "" end' "$1" 2>/dev/null || true
+}
+
+# _gsc_post <url> <body> <out_file> [bearer_token] -> echoes HTTP code; secrets only via stdin config
+_gsc_post() {
+  local code
+  code="$({
+    printf 'url = "%s"\n' "$(_gsc_cq "$1")"
+    printf 'request = "POST"\n'
+    [[ -n "${4:-}" ]] && printf 'header = "%s"\n' "$(_gsc_cq "Authorization: Bearer $4")"
+    if [[ -n "${4:-}" ]]; then printf 'header = "Content-Type: application/json"\n'; fi
+    printf 'data = "%s"\n' "$(_gsc_cq "$2")"
+  } | "$CURL" -sS --max-time 30 -o "$3" -w '%{http_code}' --config - 2>/dev/null)" || code=000
+  printf '%s' "$code"
+}
+
+# _gsc_access_token -> stdout token; reason on stderr
+_gsc_access_token() {
+  local f="$GSC_SERVICE_ACCOUNT_FILE" email now hdr claims input sig jwt out code tok
+  email="$(jq -r '.client_email // empty' "$f" 2>/dev/null)"
+  [[ -n "$email" ]] && jq -e '.private_key|type=="string"' "$f" >/dev/null 2>&1 \
+    || { echo "token request failed (service account file lacks client_email/private_key)" >&2; return 1; }
+  now="$("${DATE:-date}" +%s)"
+  hdr="$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | _gsc_b64url)"
+  claims="$(jq -n -c --arg iss "$email" --arg scope "$GSC_SCOPE" --arg aud "$GSC_TOKEN_URL" --argjson iat "$now" \
+    '{iss:$iss,scope:$scope,aud:$aud,iat:$iat,exp:($iat+3600)}' | _gsc_b64url)"
+  input="$hdr.$claims"
+  sig="$(printf '%s' "$input" | "${OPENSSL:-openssl}" dgst -sha256 -sign <(jq -r .private_key "$f") 2>/dev/null | _gsc_b64url)"
+  [[ -n "$sig" ]] || { echo "token request failed (could not sign JWT)" >&2; return 1; }
+  jwt="$input.$sig"
+  out="$(mktemp)"
+  code="$(_gsc_post "$GSC_TOKEN_URL" \
+    "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=$jwt" "$out")"
+  if [[ "$code" != 200 ]]; then
+    echo "token request failed (HTTP $code $(_gsc_errlabel "$out"))" | sed 's/ )/)/' >&2
+    rm -f "$out"; return 1
+  fi
+  tok="$(jq -r '.access_token // empty' "$out" 2>/dev/null)"; rm -f "$out"
+  [[ -n "$tok" ]] || { echo "token request failed (no access_token in response)" >&2; return 1; }
+  printf '%s' "$tok"
+}
+
+# _gsc_query <token> <start> <end> <dimensions-json> <rowLimit> <out_file> -> rows array in out_file
+_gsc_query() {
+  local url body out code attempt=0 label
+  url="https://searchconsole.googleapis.com/webmasters/v3/sites/$(jq -rn --arg p "$GSC_PROPERTY" '$p|@uri')/searchAnalytics/query"
+  body="$(jq -n -c --arg s "$2" --arg e "$3" --argjson d "$4" --argjson l "$5" \
+    '{startDate:$s,endDate:$e,dimensions:$d,rowLimit:$l}')"
+  out="$(mktemp)"
+  while :; do
+    code="$(_gsc_post "$url" "$body" "$out" "$1")"
+    case "$code" in
+      200) break ;;
+      429|5??) if [[ $attempt -lt 3 ]]; then attempt=$((attempt+1)); "${SLEEP:-sleep}" $((attempt*5)); continue; fi ;;
+    esac
+    label="$(_gsc_errlabel "$out")"
+    echo "search analytics request failed (HTTP $code${label:+ $label})" >&2
+    rm -f "$out"; return 1
+  done
+  jq -c '[(.rows // [])[] | {keys:.keys,clicks:(.clicks//0),impressions:(.impressions//0),ctr:(.ctr//0),position:(.position//0)}]' "$out" > "$6" \
+    || { echo "search analytics response was not valid JSON" >&2; rm -f "$out"; return 1; }
+  rm -f "$out"
+}
+
+collect_gsc() {
+  local frag="$1" tmp token cs ce ps pe run_date
+  [[ -n "${GSC_PROPERTY:-}" && -n "${GSC_SERVICE_ACCOUNT_FILE:-}" ]] || { echo "GSC_PROPERTY or GSC_SERVICE_ACCOUNT_FILE not configured" >&2; return 3; }
+  [[ -r "$GSC_SERVICE_ACCOUNT_FILE" ]] || { echo "service account key file not readable" >&2; return 1; }
+  run_date="${SEO_RUN_DATE:-$("${DATE:-date}" +%Y-%m-%d)}"
+  ce="$(_date_minus "$run_date" 3)" && cs="$(_date_minus "$ce" 27)" \
+    && pe="$(_date_minus "$cs" 1)" && ps="$(_date_minus "$pe" 27)" \
+    || { echo "could not compute date windows" >&2; return 1; }
+  tmp="$(mktemp -d)" || return 1
+  token="$(_gsc_access_token)" || { rm -rf "$tmp"; return 1; }
+  local spec name dims limit w s e
+  for spec in 'q|["query"]|100' 'p|["page"]|50' 'qp|["query","page"]|200'; do
+    name="${spec%%|*}"; dims="${spec#*|}"; limit="${dims##*|}"; dims="${dims%|*}"
+    for w in cur prev; do
+      if [[ "$w" == cur ]]; then s="$cs"; e="$ce"; else s="$ps"; e="$pe"; fi
+      _gsc_query "$token" "$s" "$e" "$dims" "$limit" "$tmp/$name.$w.json" || { rm -rf "$tmp"; return 1; }
+    done
+  done
+  jq -n -c --arg cs "$cs" --arg ce "$ce" --arg ps "$ps" --arg pe "$pe" \
+    --slurpfile qc "$tmp/q.cur.json" --slurpfile qpv "$tmp/q.prev.json" \
+    --slurpfile pc "$tmp/p.cur.json" --slurpfile ppv "$tmp/p.prev.json" \
+    --slurpfile qpc "$tmp/qp.cur.json" \
+    --argjson ectr "$GSC_EXPECTED_CTR" \
+    --argjson smin "$GSC_STRIKING_MIN_POS" --argjson smax "$GSC_STRIKING_MAX_POS" \
+    --argjson dpct "$GSC_DECLINE_PCT" --argjson dmin "$GSC_DECLINE_MIN_PREV_CLICKS" \
+    --argjson lmin "$GSC_LOW_CTR_MIN_IMPRESSIONS" --argjson lfac "$GSC_LOW_CTR_FACTOR" '
+    def prevmap: reduce .[] as $r ({}; .[$r.keys[0]] = $r.clicks);
+    def withprev($k; $pm): map({($k): .keys[0], clicks, impressions, ctr, position, prev_clicks: ($pm[.keys[0]] // 0)});
+    def median: sort | length as $n | if $n == 0 then 0 elif $n % 2 == 1 then .[($n-1)/2] else (.[$n/2-1] + .[$n/2]) / 2 end;
+    def expected: (.position | round) as $p | ([ [$p,1]|max, ($ectr|length)] | min) as $i | $ectr[$i-1];
+    ($qpv[0] | prevmap) as $qpm | ($ppv[0] | prevmap) as $ppm
+    | ($qc[0] | withprev("query"; $qpm)) as $queries
+    | ($pc[0] | withprev("page"; $ppm)) as $pages
+    | ($queries | map(.impressions) | median) as $med
+    | {current:{start:$cs,end:$ce}, previous:{start:$ps,end:$pe},
+       queries:$queries, pages:$pages,
+       signals:{
+         striking_distance: [$queries[] | select(.position >= $smin and .position <= $smax and .impressions > $med)],
+         low_ctr: [$queries[] | select(.impressions >= $lmin and .ctr < $lfac * expected)],
+         declining: [$pages[] | select(.prev_clicks >= $dmin and ((.prev_clicks - .clicks) * 100 > $dpct * .prev_clicks))],
+         cannibalisation: ($qpc[0] | map(select(.impressions > 0)) | group_by(.keys[0])
+           | map(select(length >= 2) | {query: .[0].keys[0], pages: (map(.keys[1]) | unique)})) } }' > "$frag" \
+    || { rm -rf "$tmp"; echo "could not assemble Search Console data" >&2; return 1; }
+  rm -rf "$tmp"
+  echo "$(jq '.queries|length' "$frag") queries, $(jq '.pages|length' "$frag") pages" >&2
+}
+
 # Later tasks replace these stubs.
-collect_gsc()       { echo "not configured" >&2; return 3; }
 collect_pagespeed() { echo "not configured" >&2; return 3; }
 collect_panel()     { echo "not configured" >&2; return 3; }
 
