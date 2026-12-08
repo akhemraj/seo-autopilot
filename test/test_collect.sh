@@ -111,8 +111,56 @@ crawl_env() {
   fx demo.com /llms.txt "hello llms!!"
   collect_crawl "$FRAG" 2>/dev/null
   assert_eq "$(jq -r '.site.robots_ai.GPTBot' "$FRAG")" "blocked" "GPTBot blocked"
-  assert_eq "$(jq -r '.site.robots_ai.ClaudeBot' "$FRAG")" "unspecified" "ClaudeBot unspecified"
+  assert_eq "$(jq -r '.site.robots_ai.ClaudeBot' "$FRAG")" "allowed" "ClaudeBot falls back to the * group (allowed)"
   assert_eq "$(jq -c '.site.llms_txt' "$FRAG")" '{"present":true,"bytes":12}' "llms.txt detected"
+)
+
+# robots: "*" group fallback
+( crawl_env
+  fx demo.com / "$(pg Home)"
+  fx demo.com /robots.txt "$(printf 'User-agent: *\nDisallow: /\n')"
+  collect_crawl "$FRAG" 2>/dev/null
+  assert_eq "$(jq -c '.site.robots_ai|[.[]]|unique' "$FRAG")" '["blocked"]' "* Disallow / blocks all five AI bots"
+  assert_eq "$(jq '.site.robots_ai|length' "$FRAG")" "5" "five bots reported"
+)
+( crawl_env
+  fx demo.com / "$(pg Home)"
+  fx demo.com /robots.txt "$(printf 'User-agent: *\nDisallow: /\n\nUser-agent: GPTBot\nAllow: /\n')"
+  collect_crawl "$FRAG" 2>/dev/null
+  assert_eq "$(jq -r '.site.robots_ai.GPTBot' "$FRAG")" "allowed" "specific GPTBot group beats * block"
+  assert_eq "$(jq -r '.site.robots_ai.ClaudeBot' "$FRAG")" "blocked" "other bots follow the * block"
+)
+( crawl_env
+  fx demo.com / "$(pg Home)"
+  fx demo.com /robots.txt "$(printf 'User-agent: Googlebot\nDisallow: /x\n')"
+  collect_crawl "$FRAG" 2>/dev/null
+  assert_eq "$(jq -c '.site.robots_ai|[.[]]|unique' "$FRAG")" '["unspecified"]' "no * and no group => unspecified"
+)
+
+# robots Sitemap: inline comment, off-host ignored, fallback to /sitemap.xml
+( crawl_env
+  fx demo.com / "$(pg Home)"
+  fx demo.com /robots.txt "$(printf 'Sitemap: https://demo.com/map.xml   # main one\nSitemap: https://other.com/s.xml\n')"
+  fx demo.com /map.xml "$(sm https://demo.com/a)"
+  fx demo.com /a "$(pg A)"
+  collect_crawl "$FRAG" 2>/dev/null
+  assert_eq "$(jq -r '.site.sitemap.url' "$FRAG")" "https://demo.com/map.xml" "sitemap URL comment stripped"
+  assert_eq "$(jq '.site.sitemap.count' "$FRAG")" "1" "sitemap read via commented robots line"
+  assert_not_contains "$(mock_calls curl)" "other.com" "off-host robots sitemap never requested"
+)
+( crawl_env
+  fx demo.com / "$(pg Home /h)"
+  fx demo.com /robots.txt "Sitemap: https://demo.com/missing.xml"
+  fx demo.com /sitemap.xml "$(sm https://demo.com/a)"
+  fx demo.com /a "$(pg A)"
+  collect_crawl "$FRAG" 2>/dev/null
+  assert_eq "$(jq '.site.sitemap.count' "$FRAG")" "1" "falls back to /sitemap.xml when robots sitemap fails"
+  assert_eq "$(jq -r '.site.sitemap.url' "$FRAG")" "https://demo.com/sitemap.xml" "fallback sitemap url reported"
+)
+( crawl_env
+  fx demo.com / "$(pg Home)"
+  collect_crawl "$FRAG" 2>/dev/null
+  assert_contains "$(mock_calls curl)" "--proto =http,https --proto-redir =http,https" "crawl curl restricts protocols"
 )
 
 # pdf
@@ -319,6 +367,7 @@ gsc_fixture() {
   assert_eq "$(printf '%s' "$claims" | jq -r .aud)" "https://oauth2.googleapis.com/token" "jwt aud"
   assert_eq "$(printf '%s' "$claims" | jq -r '.exp - .iat')" "3600" "jwt exp - iat"
   assert_eq "$(printf '%s' "$claims" | jq -r .iss)" "sa@demo.iam.gserviceaccount.com" "jwt iss"
+  assert_eq "$(b64d "$(printf '%s' "$jwt" | cut -d. -f2)" | tail -c 1)" "}" "jwt claims end with } (no trailing newline)"
   # signature verifies
   printf '%s' "$(printf '%s' "$jwt" | cut -d. -f1,2)" > "$GSC_KEY_DIR/in"
   b64d "$(printf '%s' "$jwt" | cut -d. -f3)" > "$GSC_KEY_DIR/sig"
@@ -434,6 +483,59 @@ ps_urls() { sed -n 's/.*runPagespeed?url=\([^&]*\)&.*/\1/p' "$MOCK_LOG/psi_urls.
   assert_contains "$(mock_stdin curl)" "key=psk" "pagespeed key passed via stdin config"
   assert_not_contains "$(cat "$FRAG")" "psk" "pagespeed key not in fragment"
 )
+( ps_env; PAGESPEED_API_KEY=Key_ok-123; export PAGESPEED_API_KEY
+  REAL_JQ="$(command -v jq)"
+  printf '#!/usr/bin/env bash\necho "$@" >> "%s/jq.argv.log"\nexec "%s" "$@"\n' "$MOCK_LOG" "$REAL_JQ" > "$MOCK_BIN/jq"; chmod +x "$MOCK_BIN/jq"; hash -r
+  collect_pagespeed "$FRAG" 2>/dev/null || true
+  assert_contains "$(mock_stdin curl)" "key=Key_ok-123" "pagespeed key still reaches curl via stdin config"
+  assert_not_contains "$(mock_calls curl)" "Key_ok-123" "pagespeed key not on curl argv"
+  assert_not_contains "$(cat "$MOCK_LOG/jq.argv.log")" "Key_ok-123" "pagespeed key not on any jq argv"
+)
+( ps_env; PAGESPEED_API_KEY='bad key&x=1"'; export PAGESPEED_API_KEY
+  out="$(collect_pagespeed "$FRAG" 2>&1)" || true
+  assert_contains "$out" "without a key" "invalid pagespeed key warns"
+  assert_not_contains "$(mock_stdin curl)" "key=" "invalid pagespeed key is not sent"
+)
+( ps_env
+  jq '.lighthouseResult.categories.performance.score = null' "$PFX/resp.json" > "$PFX/r2" && mv "$PFX/r2" "$PFX/resp.json"
+  rc=0; err="$(collect_pagespeed "$FRAG" 2>&1)" || rc=$?
+  assert_eq "$rc" "1" "null Lighthouse score: URL failed, not a 0 score"
+  assert_eq "$(printf '%s' "$err" | tail -n 1)" "all 1 URLs failed (no Lighthouse performance score)" "null score detail"
+)
+( ps_env
+  echo '{"lighthouseResult":{"runtimeError":{"code":"NO_FCP"},"categories":{"performance":{"score":null}}}}' > "$PFX/resp.json"
+  jq -n '{pages:[{page:"https://demo.com/a",clicks:5}]}' > "$AGENT_OUTPUTS/raw/gsc.json"
+  rc=0; collect_pagespeed "$FRAG" 2>/dev/null || rc=$?
+  assert_eq "$rc" "1" "NO_FCP runtimeError with all URLs failing is failed"
+  echo '{"error":{"code":400}}' > "$PFX/resp.json"
+  rc=0; collect_pagespeed "$FRAG" 2>/dev/null || rc=$?
+  assert_eq "$rc" "1" "missing lighthouseResult fails the URL"
+)
+( ps_env
+  jq -n '{pages:[{page:"https://demo.com/a",clicks:5}]}' > "$AGENT_OUTPUTS/raw/gsc.json"
+  jq 'del(.lighthouseResult.audits["largest-contentful-paint"], .lighthouseResult.audits["cumulative-layout-shift"])' "$PFX/resp.json" > "$PFX/r2"
+  cp "$PFX/resp.json" "$PFX/good.json"; cp "$PFX/r2" "$PFX/resp.json"
+  # the first url (homepage) lacks audits; second also; both measured with null lab values
+  rc=0; err="$(collect_pagespeed "$FRAG" 2>&1)" || rc=$?
+  assert_eq "$rc" "0" "missing lab audits still measured"
+  assert_eq "$(jq -c '.[0]|{score,lcp_ms,cls}' "$FRAG")" '{"score":62,"lcp_ms":null,"cls":null}' "lab lcp/cls null when audits missing"
+)
+( ps_env
+  jq -n '{pages:[{page:"https://demo.com/a",clicks:5}]}' > "$AGENT_OUTPUTS/raw/gsc.json"
+  cp "$PFX/resp.json" "$PFX/good.json"
+  jq '.lighthouseResult.categories.performance.score = null' "$PFX/good.json" > "$PFX/bad.json"
+  # homepage ok, /a has no score => partial failure counted
+  cat > "$MOCK_BIN/curl" <<IMPL
+#!/usr/bin/env bash
+cfg="\$(cat)"; of=""; while [[ \$# -gt 0 ]]; do [[ "\$1" == -o ]] && of="\$2"; shift; done
+if [[ "\$cfg" == *"%2Fa&"* ]]; then cp "$PFX/bad.json" "\$of"; else cp "$PFX/good.json" "\$of"; fi
+printf 200
+IMPL
+  rc=0; err="$(collect_pagespeed "$FRAG" 2>&1)" || rc=$?
+  assert_eq "$rc" "0" "partial no-score: collector ok"
+  assert_eq "$(printf '%s' "$err" | tail -n 1)" "1 of 2 URLs failed" "no-score URL counts as failed"
+  assert_eq "$(jq length "$FRAG")" "1" "no-score URL omitted from fragment"
+)
 ( ps_env; FIELDURL=nothing; export FIELDURL
   jq -n '{pages:[{page:"https://demo.com/f",clicks:5}]}' > "$AGENT_OUTPUTS/raw/gsc.json"
   FIELDURL="%2Ff"; export FIELDURL
@@ -545,4 +647,48 @@ echo "{\"structured_output\":{\"answer_summary\":\"Try Foo then Bar\",\"brands_i
 ( pn_env
   rc=0; collect_panel "$FRAG" >/dev/null 2>&1 || rc=$?
   assert_eq "$rc" "3" "skipped without prompts file"
+)
+( pn_env
+  printf 'Secret question text?\nQ2\n' > "$PROMPTS"; PANEL_FAIL=1; export PANEL_FAIL
+  out="$(collect_panel "$FRAG" 2>&1)" || true
+  assert_contains "$out" "panel 1/2 failed: panel/1 agent process failed (rc=1)" "failed panel prompt warns with the reason"
+  assert_not_contains "$out" "Secret question text" "failure warning never contains the prompt"
+)
+( pn_env
+  printf 'Q1\n' > "$PROMPTS"
+  make_mock claude 'echo "{\"is_error\":true,\"api_error_status\":529}"; exit 0'
+  SLEEP=true; export SLEEP
+  out="$(collect_panel "$FRAG" 2>&1)" || true
+  assert_contains "$out" "panel 1/1 failed:" "api error panel prompt warns"
+  assert_contains "$out" "529" "api error status shown in the warning"
+)
+( pn_env
+  { printf 'Is EduSageAI good?\n'; for i in $(seq 1 4); do printf 'Question %s?\n' "$i"; done; } > "$PROMPTS"
+  PANEL_MAX_PROMPTS=3; export PANEL_MAX_PROMPTS
+  out="$(collect_panel "$FRAG" 2>&1)" || true
+  assert_contains "$out" "1 dropped for naming the brand, 1 skipped beyond PANEL_MAX_PROMPTS" "dropped and over-cap counts warned"
+)
+( pn_env
+  printf 'Is [Beta] app good?\nIs Beta app good?\n' > "$PROMPTS"; BRAND_NAMES="[Beta]"; export BRAND_NAMES
+  collect_panel "$FRAG" >/dev/null 2>&1 || true
+  assert_eq "$(jq -c '.dropped_prompts' "$FRAG")" '["Is [Beta] app good?"]' "brand with glob chars matched literally"
+)
+( pn_env
+  printf 'Q1\n' > "$PROMPTS"; BRAND_NAMES="demo.com|demo"; BRAND_NAMES_DEFAULTED=1; export BRAND_NAMES BRAND_NAMES_DEFAULTED
+  out="$(collect_panel "$FRAG" 2>&1)" || true
+  assert_contains "$out" "BRAND_NAMES not set; using 'demo.com|demo'" "defaulted BRAND_NAMES warns"
+)
+( pn_env
+  printf 'Q1\n' > "$PROMPTS"
+  out="$(collect_panel "$FRAG" 2>&1)" || true
+  assert_not_contains "$out" "BRAND_NAMES not set" "explicit BRAND_NAMES does not warn"
+)
+( pn_env
+  f="$(mktemp)"; echo '{"x":"PSIKEY-abc"}' > "$f"
+  PAGESPEED_API_KEY="PSIKEY-abc"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if _audit_output_is_safe "$f"; then fail "audit output containing the PageSpeed key counted as safe"; else pass "audit output containing the PageSpeed key is flagged"; fi
+  AGENT_AUDIT="$(mktemp)"; echo '{"agents":{}}' > "$AGENT_AUDIT"
+  _audit_set_agent research "$f" >/dev/null 2>&1
+  assert_eq "$(jq -c '.agents.research' "$AGENT_AUDIT")" '{"redacted":true,"reason":"secret-like content omitted"}' "audit output with the key is redacted"
 )

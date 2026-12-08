@@ -14,7 +14,7 @@ COLLECT_AI_BOTS="GPTBot ClaudeBot PerplexityBot Google-Extended CCBot"
 
 # _collect_fetch <url> <body_file> <headers_file> -> "status final_url redirects content_type"
 _collect_fetch() {
-  "$CURL" -sS -L --max-redirs 5 --max-time 10 --max-filesize 2097152 \
+  "$CURL" -sS -L --proto '=http,https' --proto-redir '=http,https' --max-redirs 5 --max-time 10 --max-filesize 2097152 \
     -A "seo-autopilot (+https://${DOMAIN:-unknown})" \
     -D "$3" -o "$2" \
     -w '%{http_code} %{url_effective} %{num_redirects} %{content_type}' "$1" </dev/null 2>/dev/null
@@ -44,12 +44,21 @@ _collect_robots_status() {
         if (!prev_ua) agents = ""
         agents = agents "|" tolower(val); prev_ua = 1
         if (tolower(val) == bot) { seen = 1 }
+        if (val == "*") { sseen = 1 }
         next
       }
       prev_ua = 0
-      if (key == "disallow" && index(agents "|", "|" bot "|") > 0 && val == "/") blocked = 1
+      if (key == "disallow" && val == "/") {
+        if (index(agents "|", "|" bot "|") > 0) blocked = 1
+        if (index(agents "|", "|*|") > 0) sblocked = 1
+      }
     }
-    END { if (blocked) print "blocked"; else if (seen) print "allowed"; else print "unspecified" }'
+    # A bot-specific group wins; otherwise the "*" group applies.
+    END {
+      if (seen) print (blocked ? "blocked" : "allowed")
+      else if (sseen) print (sblocked ? "blocked" : "allowed")
+      else print "unspecified"
+    }'
 }
 
 collect_crawl() {
@@ -90,33 +99,47 @@ collect_crawl() {
     llms="$(jq -n -c --argjson b "$(wc -c < "$tmp/llms" | tr -d ' ')" '{present:true,bytes:$b}')"
   fi
 
-  # sitemap (one level of index)
-  local sm_url sm_status
-  sm_url="$(tr -d '\r' < "$robots" | grep -i '^[[:space:]]*sitemap:' | head -n1 | sed -E 's/^[^:]*:[[:space:]]*//' || true)"
-  [[ -n "$sm_url" ]] || sm_url="$origin/sitemap.xml"
-  : > "$tmp/locs"
-  out="$(_collect_fetch "$sm_url" "$tmp/sm.xml" "$tmp/hdr")" || out=""
-  sm_status="${out%% *}"
-  if [[ "$sm_status" == 200 ]]; then
+  # sitemap: robots.txt Sitemap: lines (comments stripped, in-host only), else /sitemap.xml
+  local sm_url hk cand default_sm="$origin/sitemap.xml" u
+  hk="$(_collect_host_key "$final")"
+  : > "$tmp/locs"; : > "$tmp/cands"
+  tr -d '\r' < "$robots" | grep -i '^[[:space:]]*sitemap:' | sed -E -e 's/^[^:]*:[[:space:]]*//' -e 's/[[:space:]]*#.*$//' -e 's/[[:space:]]+$//' \
+    | while IFS= read -r cand; do
+        [[ -n "$cand" && "$(_collect_host_key "$cand")" == "$hk" ]] && printf '%s\n' "$cand"
+      done | awk '!seen[$0]++' | head -n 5 > "$tmp/cands" || true
+  sm_url="$(head -n1 "$tmp/cands")"; [[ -n "$sm_url" ]] || sm_url="$default_sm"
+  : > "$tmp/sm_urls"
+  _collect_sitemap_urls() { # collects in-host sitemap URLs from <sitemap url> into $tmp/locs
+    local url="$1" child n=0 o
+    o="$(_collect_fetch "$url" "$tmp/sm.xml" "$tmp/hdr")" || return 0
+    [[ "${o%% *}" == 200 ]] || return 0
     if grep -q '<sitemapindex' "$tmp/sm.xml"; then
-      local child n=0
       _collect_locs "$tmp/sm.xml" > "$tmp/children"
       while IFS= read -r child; do
-        [[ -n "$child" && "$(_collect_host_key "$child")" == "$(_collect_host_key "$final")" ]] || continue
+        [[ -n "$child" && "$(_collect_host_key "$child")" == "$hk" ]] || continue
         n=$((n + 1)); [[ $n -le 20 ]] || break
-        out="$(_collect_fetch "$child" "$tmp/child.xml" "$tmp/hdr")" || continue
-        [[ "${out%% *}" == 200 ]] && _collect_locs "$tmp/child.xml" >> "$tmp/locs"
+        o="$(_collect_fetch "$child" "$tmp/child.xml" "$tmp/hdr")" || continue
+        [[ "${o%% *}" == 200 ]] && _collect_locs "$tmp/child.xml" >> "$tmp/locs"
       done < "$tmp/children"
     else
       _collect_locs "$tmp/sm.xml" >> "$tmp/locs"
     fi
+    return 0
+  }
+  _collect_sm_filter() {
+    : > "$tmp/sm_urls"
+    while IFS= read -r u; do
+      [[ -n "$u" && "$(_collect_host_key "$u")" == "$hk" ]] && printf '%s\n' "$u"
+    done < "$tmp/locs" | awk '!seen[$0]++' > "$tmp/sm_urls" || true
+  }
+  while IFS= read -r cand; do
+    [[ -n "$cand" ]] && _collect_sitemap_urls "$cand"
+  done < "$tmp/cands"
+  _collect_sm_filter
+  if [[ ! -s "$tmp/sm_urls" ]] && ! grep -Fxq -- "$default_sm" "$tmp/cands"; then
+    _collect_sitemap_urls "$default_sm"; _collect_sm_filter
+    [[ -s "$tmp/sm_urls" ]] && sm_url="$default_sm"
   fi
-  local hk; hk="$(_collect_host_key "$final")"
-  local u
-  : > "$tmp/sm_urls"
-  while IFS= read -r u; do
-    [[ -n "$u" && "$(_collect_host_key "$u")" == "$hk" ]] && printf '%s\n' "$u"
-  done < "$tmp/locs" | awk '!seen[$0]++' > "$tmp/sm_urls" || true
 
   # crawl list: sitemap URLs (else homepage links), minus the homepage itself, capped
   local norm_home; norm_home="$(printf '%s' "$final" | sed -E 's#^https?://(www\.)?##; s#/$##')"
@@ -241,7 +264,7 @@ _gsc_access_token() {
     || { echo "token request failed (service account file lacks client_email/private_key)" >&2; return 1; }
   now="$("${DATE:-date}" +%s)"
   hdr="$(printf '%s' '{"alg":"RS256","typ":"JWT"}' | _gsc_b64url)"
-  claims="$(jq -n -c --arg iss "$email" --arg scope "$GSC_SCOPE" --arg aud "$GSC_TOKEN_URL" --argjson iat "$now" \
+  claims="$(jq -n -c -j --arg iss "$email" --arg scope "$GSC_SCOPE" --arg aud "$GSC_TOKEN_URL" --argjson iat "$now" \
     '{iss:$iss,scope:$scope,aud:$aud,iat:$iat,exp:($iat+3600)}' | _gsc_b64url)"
   input="$hdr.$claims"
   sig="$(printf '%s' "$input" | "${OPENSSL:-openssl}" dgst -sha256 -sign <(jq -r .private_key "$f") 2>/dev/null | _gsc_b64url)"
@@ -347,7 +370,8 @@ _pagespeed_urls() {
 _pagespeed_run() {
   local url code attempt=0 label
   url="https://www.googleapis.com/pagespeedonline/v5/runPagespeed?url=$(jq -rn --arg u "$1" '$u|@uri')&strategy=mobile"
-  [[ -n "${PAGESPEED_API_KEY:-}" ]] && url="$url&key=$(jq -rn --arg k "$PAGESPEED_API_KEY" '$k|@uri')"
+  # _PSI_KEY is validated URL-safe in collect_pagespeed; appended in pure bash (never on any argv).
+  [[ -n "${_PSI_KEY:-}" ]] && url="$url&key=$_PSI_KEY"
   while :; do
     code="$(printf 'url = "%s"\n' "$(_gsc_cq "$url")" | "$CURL" -sS --max-time 120 -o "$2" -w '%{http_code}' --config - 2>/dev/null)" || code=000
     case "$code" in
@@ -362,6 +386,14 @@ _pagespeed_run() {
 
 collect_pagespeed() {
   local frag="$1" tmp urls u out entries='[]' entry total=0 failed=0 reason=""
+  _PSI_KEY=""
+  if [[ -n "${PAGESPEED_API_KEY:-}" ]]; then
+    if [[ "$PAGESPEED_API_KEY" =~ ^[A-Za-z0-9_-]+$ ]]; then
+      _PSI_KEY="$PAGESPEED_API_KEY"
+    else
+      log_warn "PAGESPEED_API_KEY has unexpected characters; running PageSpeed without a key"
+    fi
+  fi
   urls="$(_pagespeed_urls)" || return 1
   [[ -n "$urls" ]] || { echo "no URLs to measure" >&2; return 1; }
   tmp="$(mktemp -d)" || return 1
@@ -373,19 +405,24 @@ collect_pagespeed() {
        && entry="$(jq -c --arg u "$u" '
          def fieldv($k): .loadingExperience.metrics[$k].percentile? // null;
          (.lighthouseResult.audits // {}) as $a
+         | (.lighthouseResult.categories.performance.score) as $sc
+         | if ($sc | type) != "number" then error("no score") else . end
          | fieldv("LARGEST_CONTENTFUL_PAINT_MS") as $flcp
          | {url: $u,
-            score: (((.lighthouseResult.categories.performance.score // 0) * 100) | round),
-            lcp_ms: (if $flcp != null then $flcp else (($a["largest-contentful-paint"].numericValue // 0) | round) end),
+            score: (($sc * 100) | round),
+            lcp_ms: (if $flcp != null then $flcp else ($a["largest-contentful-paint"].numericValue | if type == "number" then round else null end) end),
             inp_ms: fieldv("INTERACTION_TO_NEXT_PAINT"),
             cls: (if $flcp != null and fieldv("CUMULATIVE_LAYOUT_SHIFT_SCORE") != null then fieldv("CUMULATIVE_LAYOUT_SHIFT_SCORE") / 100
-                  else ($a["cumulative-layout-shift"].numericValue // 0) end),
+                  else ($a["cumulative-layout-shift"].numericValue | if type == "number" then . else null end) end),
             field: ($flcp != null),
             failing_audits: ([$a[] | select((.score | type) == "number" and .score < 0.9 and .title != null) | {t: .title, s: .score}]
                              | sort_by([.s, .t]) | .[0:5] | map(.t))}' "$out" 2>/dev/null)"; then
       entries="$(printf '%s' "$entries" | jq -c --argjson e "$entry" '. + [$e]')"
     else
-      failed=$((failed+1)); [[ "$reason" == HTTP* ]] || reason="response was not valid JSON"
+      failed=$((failed+1))
+      if [[ "$reason" != HTTP* ]]; then
+        if jq -e . "$out" >/dev/null 2>&1; then reason="no Lighthouse performance score"; else reason="response was not valid JSON"; fi
+      fi
     fi
     rm -f "$out"
   done <<EOF2
@@ -400,14 +437,18 @@ EOF2
 # lines go to $AGENT_OUTPUTS/raw/panel-dropped.txt. Nothing on stdout if there is no file.
 _panel_prompts() {
   local file="$SEO_AUTOPILOT_HOME/sites/${SLUG:-}.prompts" dropped="$AGENT_OUTPUTS/raw/panel-dropped.txt"
-  local line low brand blow hit kept=0 max="${PANEL_MAX_PROMPTS:-30}" brands=() b
+  local line low blow hit kept=0 over=0 max="${PANEL_MAX_PROMPTS:-30}" brands=() b noglob=0
   mkdir -p "$AGENT_OUTPUTS/raw" || return 1
-  : > "$dropped"
+  : > "$dropped"; : > "$AGENT_OUTPUTS/raw/panel-over-cap.count"
   [[ -f "$file" ]] || return 0
+  # Split on | with globbing off so a brand like "[Beta]" stays literal.
+  [[ $- == *f* ]] && noglob=1
+  set -f
   local oldifs="$IFS"; IFS='|'; for b in ${BRAND_NAMES:-}; do
     b="${b#"${b%%[![:space:]]*}"}"; b="${b%"${b##*[![:space:]]}"}"
     [[ -n "$b" ]] && brands+=("$(printf '%s' "$b" | tr '[:upper:]' '[:lower:]')")
   done; IFS="$oldifs"
+  [[ $noglob == 1 ]] || set +f
   while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line//$'\r'/}"
     line="${line#"${line%%[![:space:]]*}"}"; line="${line%"${line##*[![:space:]]}"}"
@@ -417,9 +458,22 @@ _panel_prompts() {
       [[ "$low" == *"$blow"* ]] && { hit=1; break; }
     done
     if [[ $hit == 1 ]]; then printf '%s\n' "$line" >> "$dropped"; continue; fi
-    [[ $kept -ge $max ]] && continue
+    if [[ $kept -ge $max ]]; then over=$((over+1)); continue; fi
     kept=$((kept+1)); printf '%s\n' "$line"
   done < "$file"
+  printf '%s\n' "$over" > "$AGENT_OUTPUTS/raw/panel-over-cap.count"
+}
+
+# _panel_fail_reason <captured_output> <agent_raw_json> -> one line, <= 200 chars, never the prompt.
+# Prefers the last log_err line (timestamp/symbol/ANSI stripped), else .api_error_status.
+_panel_fail_reason() {
+  local r=""
+  r="$(grep '✗' "$1" 2>/dev/null | tail -n 1 | sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g; s/^\\[[0-9:]+\\][[:space:]]*✗[[:space:]]*//' || true)"
+  if [[ -z "$r" ]]; then
+    r="$(jq -r 'if .api_error_status != null then "API error \(.api_error_status)" else empty end' "$2" 2>/dev/null || true)"
+  fi
+  r="${r:-unknown error}"
+  printf '%s' "${r:0:200}"
 }
 
 collect_panel() {
@@ -429,12 +483,20 @@ collect_panel() {
   prompts="$(_panel_prompts)" || return 1
   [[ -n "$prompts" ]] || { echo "no usable prompts" >&2; return 3; }
   n="$(printf '%s\n' "$prompts" | grep -c .)"
+  local ndrop over
+  ndrop="$(grep -c . "$raw/panel-dropped.txt" 2>/dev/null || true)"; over="$(cat "$raw/panel-over-cap.count" 2>/dev/null || echo 0)"
+  if [[ "${ndrop:-0}" -gt 0 || "${over:-0}" -gt 0 ]]; then
+    log_warn "panel prompts: ${ndrop:-0} dropped for naming the brand, ${over:-0} skipped beyond PANEL_MAX_PROMPTS (${PANEL_MAX_PROMPTS:-30})"
+  fi
+  if [[ "${BRAND_NAMES_DEFAULTED:-0}" == 1 ]]; then
+    log_warn "BRAND_NAMES not set; using '${BRAND_NAMES:-}' — set it in sites/${SLUG:-<slug>}.conf to the exact brand string"
+  fi
   out="$(mktemp)" || return 1
   while IFS= read -r q; do
     [[ -n "$q" ]] || continue
     i=$((i+1)); log_info "panel $i/$n"
     PANEL_QUESTION="$q"   # plain shell variable, deliberately not exported
-    if _invoke_agent panel WebSearch "$out" "$i" >/dev/null 2>&1 \
+    if _invoke_agent panel WebSearch "$out" "$i" >"$raw/panel-$i.out" 2>&1 \
        && entry="$(jq -c --arg p "$q" '
          if (type == "object" and (.answer_summary | type) == "string"
              and (.brands_in_order | type) == "array" and all(.brands_in_order[]; type == "string")
@@ -448,6 +510,7 @@ collect_panel() {
          else error("schema") end' "$out" 2>/dev/null)"; then
       ok=$((ok+1))
     else
+      log_warn "panel $i/$n failed: $(_panel_fail_reason "$raw/panel-$i.out" "$AGENT_RUN_DIR/panel-$i.raw")"
       entry="$(jq -n -c --arg p "$q" '{provider:"claude",prompt:$p,status:"failed",answer_summary:"",brands_in_order:[],cited_hosts:[]}')"
     fi
     results="$(printf '%s' "$results" | jq -c --argjson e "$entry" '. + [$e]')" || return 1
