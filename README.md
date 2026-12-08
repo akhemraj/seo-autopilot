@@ -4,7 +4,7 @@
 least-privilege AI agents, gated by hard safety rules, and never merged without
 you.**
 
-SEO Autopilot pulls real findings from [Ubersuggest](https://neilpatel.com/ubersuggest/) (via its MCP server), lets a headless Claude agent team turn them into **scoped code edits** (titles, meta, JSON-LD, alt text, on-page copy), then opens a **pull request** and pings you on **Slack**. Run it manually or schedule it with `launchd`, cron/systemd, or Windows Task Scheduler through WSL2. You just review and merge.
+SEO Autopilot pulls real findings from [Ubersuggest](https://neilpatel.com/ubersuggest/) (via its MCP server) — classical site-audit and keyword data **plus AI Search Visibility** (which prompts ChatGPT and Gemini answer without naming you, and who they name instead) — lets a headless Claude agent team turn them into **scoped code edits** (titles, meta, JSON-LD, alt text, on-page copy, comparison and answer-first pages), then opens a **pull request** and pings you on **Slack** with the week's AI-visibility trend. Run it manually or schedule it with `launchd`, cron/systemd, or Windows Task Scheduler through WSL2. You just review and merge.
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 ![Shell](https://img.shields.io/badge/built%20with-bash-4EAA25?logo=gnubash&logoColor=white)
@@ -90,14 +90,32 @@ Crucially, it is **safe to run unattended**:
 ## Features
 
 - 🔌 **Pluggable & multi-site** — one config file per site; onboard another in one command.
-- 🤖 **Agent team** — MCP-only research → read-only planning → four
+- 🤖 **Agent team** — MCP-only research → read-only planning → five
   category specialists → report writer → read-only reviewer. A rejected
   critical/high finding gets one path-locked revision pass and an independent
   re-review.
+- 🧠 **Answer-engine optimisation (AEO)** — the `aeo` specialist builds the
+  page formats LLMs actually cite (comparison, alternatives, audience and
+  integration pages; answer-first rewrites with sourced statistics), driven by
+  the prompts where Ubersuggest shows competitors mentioned and you absent.
+  Every report ends with an **off-site action queue** for the work only humans
+  can do — third-party listicles, review-site profiles, facts to supply — and
+  Slack carries the visibility trend (`AI visibility: 3.3% (▲ 1.2 pts)`).
 - 🛡️ **Hard safety gate** — allowlist + denylist + binary rejection + caps, enforced *before* it pushes anything.
+- 🚫 **AEO anti-pattern guard** — plain bash rejects the changes that make
+  a site *less* citable: whole-site robots `Disallow`, new `noindex`/`nosnippet`,
+  and modified-date bumps without real content changes. The reviewer also
+  rejects unsourced statistics, invented reviews or claims, and templated
+  variant pages.
 - 🧱 **Build gate** — runs your build in an isolated container. A failed build
   gets one edit-only repair pass, review, and rebuild; if it still fails, the PR
   opens as a **draft** labeled `needs-fix`.
+- 🧑‍⚖️ **Review gate that keeps the work** — a rejected review gets one
+  path-locked revision and an independent re-review. If the reviewer still
+  objects on factual or consistency grounds, the candidate opens as a
+  **draft** labeled `needs-review` with the open findings at the top of the PR
+  body, so an hour of reviewed work reaches you instead of being discarded.
+  A `critical` finding (security or integrity) still aborts the run.
 - 📄 **Readable output** — a phased console log, a per-commit Markdown report, and a Slack message with the PR + report links.
 - 🔁 **Resilient agents** — transient Claude API `429`/`5xx`/`529` responses
   retry up to three times before the run fails closed.
@@ -113,12 +131,13 @@ flowchart TD
     B --> C["Preflight — refresh base + create tracked-only workspace"]
     C --> D["🔎 Research agent<br/>Ubersuggest MCP only"]
     D --> P["🗺️ Read-only planner"]
-    P --> W["🤖 Path-locked specialists<br/>meta · schema · a11y · content"]
+    P --> W["🤖 Path-locked specialists<br/>meta · schema · a11y · content · aeo"]
     W --> T["📝 Report writer"]
     T --> R["🔍 Read-only reviewer"]
     R -->|critical/high rejection, once| V["🔧 Path-locked revision"]
     V --> T
-    R -->|approved| E["🛡️ Candidate gates<br/>scope · caps · modes · secrets"]
+    R -->|approved, or high findings still open → draft needs-review| E["🛡️ Candidate gates<br/>scope · caps · AEO anti-patterns · modes · secrets"]
+    R -->|critical finding survives| X
     E -->|fail| X["Abort + Slack failure alert"]
     E -->|pass| F["🧱 Two-phase isolated build"]
     F -->|fail, once| Z["🔧 Edit-only build fixer<br/>review + rebuild"]
@@ -145,8 +164,9 @@ flowchart TD
   ▶  [1/8] Preflight — refresh 'main'
      ✓  tracked-only workspace created from main
   ▶  [2/8] Agent team — research, plan, implement, report, review
-     •  research: 18 finding(s) · tools: mcp__ubersuggest__…
-     •  plan: 7 task(s) · meta 2 · schema 2 · a11y 1 · content 2
+     •  research: 18 finding(s) · aeo 6 · tools: mcp__ubersuggest__…
+     •  AI visibility: 3.3% (▲ 1.2 pts) · rank 4 · 7 mentions
+     •  plan: 8 task(s) · meta 2 · schema 1 · a11y 1 · content 2 · aeo 2 · deferred 3
      •  agents working... 80s · 2 accepted category commit(s) · 1 pending file(s)
      ✓  agent team complete in 203s
   ▶  [3/8] Candidate safety — scope, caps, modes, secrets
@@ -169,7 +189,8 @@ flowchart TD
 > ✅ **SEO Autopilot — mysite**
 > PR: `https://github.com/you/site/pull/171`
 > `seo(meta): localize /blog metadata + de-duplicate titles`
-> `seo(schema): add FAQ + BreadcrumbList JSON-LD`
+> `seo(aeo): add /compare/edusageai-vs-cograder with feature table + FAQs`
+> 📈 AI visibility: 3.3% (▲ 1.2 pts) · rank 4 · 7 mentions
 > 📄 Report: `…/blob/seo/weekly-2026-07-28/tasks/seo/reports/2026-07-28.md`
 
 Each run also writes a pretty **per-commit Markdown log** (`logs/<slug>/<date>.md`) with a collapsible diff per commit.
@@ -188,8 +209,9 @@ install already has:
 - an **Anthropic API key** — runs are billed as metered tokens.
 
 **Budget expectation.** A clean run is roughly **nine** headless agent
-invocations — research, planner, four category specialists, report writer, and
-two review passes — reading and editing real repository files. The optional
+invocations — research, planner, five category specialists, report writer, and
+one review pass (a candidate is not re-reviewed unless something changed it,
+e.g. the build fixer) — reading and editing real repository files. The optional
 paths add more: a rejected review costs a revision, a report refresh, and a
 re-review; a failed build costs a fixer plus another review. Weekly runs on a
 Pro plan can therefore crowd out your interactive usage; **Max or API billing
@@ -352,21 +374,29 @@ Native Windows shells are not supported; run the Bash workflow inside WSL2.
 | `BUILD_MEMORY` / `BUILD_CPUS` | `2g` / `2` | Container resource limits. |
 | `PR_LABELS` | `seo,automated` | Comma-separated PR labels. |
 | `PR_REVIEWERS` | *empty* | Reserved reviewer list (stored, not yet auto-applied). |
-| `NOTES` | *empty* | Site-specific instructions passed to the SEO edit agent. |
+| `NOTES` | *empty* | Site-specific instructions passed verbatim to every edit agent. For AEO, state the exact brand string, the named author/reviewer, which published numbers may be quoted (and that nothing else may be invented), competitors that may be named fairly, and the priority prompts to answer. |
 
 ## How it runs
 
 - Your selected platform scheduler triggers `bin/run.sh <slug>`. macOS launchd
   uses the profile's default Monday-noon schedule; cron/systemd/Task Scheduler
   use the schedule you configure externally.
-- Research can call only the explicitly configured Ubersuggest MCP tools. The
-  planner and reviewer are read-only. Each implementation specialist receives
+- Research can call only the explicitly configured Ubersuggest MCP tools. When
+  the Ubersuggest project has an AI Search Visibility brand, it also records
+  this run's visibility snapshot to `logs/<slug>/visibility.jsonl` (mode 600);
+  the report and Slack show the delta against the previous run. Without a
+  brand, classical findings alone drive the run. The planner and reviewer are
+  read-only. Each implementation specialist receives
   an exact path allowlist derived from the plan; changing any companion path
   that the planner did not name fails the run.
 - A reviewer rejection with actionable critical/high findings gets exactly one
   revision pass. The revision may touch only flagged paths already present in
   the candidate diff, after which the report is regenerated and a fresh review
-  must approve it.
+  runs. If that review still rejects: a surviving `critical` finding aborts the
+  run; otherwise the candidate is published as a **draft PR labeled
+  `needs-review`** with the open findings at the top of the PR body and a
+  Slack line saying so. Every gate and agent rejection reason is written to
+  the run log.
 - A failed isolated build gets exactly one edit-only fixer pass using the build
   output, followed by review and one rebuild. In a live run, a candidate that
   still fails the build is published only as a draft PR labeled `needs-fix`.
@@ -388,11 +418,15 @@ Native Windows shells are not supported; run the Bash workflow inside WSL2.
 
 ## Safety
 
-- **PR-only** — never auto-merges. Build failure → the PR opens as a **draft** labeled `needs-fix`.
+- **PR-only** — never auto-merges. Build failure → the PR opens as a **draft** labeled `needs-fix`; reviewer findings still open after the revision pass → **draft** labeled `needs-review`; a surviving `critical` finding → no PR.
 - **Least-privilege roles** — research has Ubersuggest MCP access but no
   filesystem tools; planning and review are read-only; edit roles have no Bash,
   Git, web, skills, or MCP tools and are constrained by trusted exact paths.
 - **Scope lock** — `scope_guard` fails closed *before* the build: every changed file must match `EDITABLE_GLOBS`, must match none of `EXCLUDE_GLOBS` (including nested paths), binary changes are rejected, per-run caps are enforced, and the worktree must have no stray uncommitted edits.
+- **AEO anti-pattern guard** — `aeo_guard` (part of the same gate) rejects a
+  whole-site `Disallow` in any robots file, newly introduced `noindex` /
+  `nosnippet` / `max-snippet:0` / `data-nosnippet`, and a `dateModified` /
+  `lastmod` / "Updated" change on a file where nothing else changed. `MAX_NEW_PAGES` doubles as the anti-scaled-content cap — keep it small.
 - **Secret hygiene** — `GH_TOKEN` / `SLACK_WEBHOOK_URL` are stored only in
   the gitignored, mode-600 `sites/<slug>.secrets`. Agents and builds receive
   neither value. Gitleaks scans newly introduced candidate content, while

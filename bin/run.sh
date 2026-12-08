@@ -59,7 +59,7 @@ log_banner "SEO Autopilot · $SLUG · $SEO_RUN_DATE"
 log_info "mode:   $MODE"
 log_info "repo:   $REPO_PATH"
 log_info "domain: $DOMAIN  →  Ubersuggest '$UBERSUGGEST_TARGET'"
-log_info "agents: research → plan → meta/schema/a11y/content → report → review"
+log_info "agents: research → plan → meta/schema/a11y/content/aeo → report → review"
 log_info "caps:   <= $MAX_FILES files · <= $MAX_NEW_PAGES new pages · <= $MAX_DIFF_LINES lines"
 
 restore_base() {
@@ -116,8 +116,10 @@ AGENT_COMMIT_COUNT="$($GIT -C "$AGENT_WORKSPACE" rev-list --count "${AGENT_BASE_
 if [[ "$AGENT_COMMIT_COUNT" -eq 0 ]]; then
   log_step "[3/8] Result"
   log_warn "no changes recommended this week — nothing to commit, no PR"
+  VISIBILITY_LINE="$(visibility_summary_line)"
   [[ "$DRY_RUN" -eq 0 ]] &&
-    slack_send "🟡 *SEO Autopilot — $SLUG*: no changes recommended this week."
+    slack_send "🟡 *SEO Autopilot — $SLUG*: no changes recommended this week.${VISIBILITY_LINE:+
+$VISIBILITY_LINE}"
   log_info "pretty run log: $MDLOG"
   KEEP_AGENT_WORKSPACE=0
   log_banner "Done (no changes) · $SLUG · $SEO_RUN_DATE"
@@ -130,6 +132,7 @@ log_ok "candidate passed deterministic safety gates"
 
 log_step "[4/8] Isolated build gate"
 DRAFT=0
+BUILD_FAILED=0
 BUILD_LOG="$AGENT_OUTPUTS/build.log"
 if [[ -z "${BUILD_CMD:-}" ]]; then
   log_skip "no BUILD_CMD set — skipping build validation"
@@ -141,7 +144,7 @@ else
   if run_fix_agent "$BUILD_LOG" && agent_workspace_has_changes; then
     validate_agent_workspace
     commit_agent_changes fix
-    run_review_agent
+    ensure_review_approved
   else
     $GIT -C "$AGENT_WORKSPACE" reset --hard -q "$BEFORE_FIX"
   fi
@@ -149,6 +152,7 @@ else
     log_ok "isolated build passed after fixer"
   else
     DRAFT=1
+    BUILD_FAILED=1
     log_warn "build still failing — PR will open as DRAFT (needs-fix)"
   fi
 fi
@@ -156,7 +160,14 @@ fi
 log_step "[5/8] Final isolated safety check"
 validate_agent_workspace
 ensure_review_approved
-log_ok "final candidate approved and passed deterministic gates"
+REVIEW_OPEN="${REVIEW_OPEN:-0}"
+if [[ "$REVIEW_OPEN" -eq 1 ]]; then
+  DRAFT=1
+  log_warn "reviewer findings remain open — PR will open as DRAFT (needs-review)"
+  log_ok "final candidate passed deterministic gates"
+else
+  log_ok "final candidate approved and passed deterministic gates"
+fi
 
 log_step "[6/8] Materialize validated commits"
 BRANCH="$(create_branch)"
@@ -181,6 +192,10 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   md_commit_report
   [[ -f "$REPO_PATH/tasks/seo/reports/$SEO_RUN_DATE.md" ]] &&
     log_info "SEO report: $REPO_PATH/tasks/seo/reports/$SEO_RUN_DATE.md"
+  if [[ "$REVIEW_OPEN" -eq 1 ]]; then
+    md_block "Reviewer findings still open (needs-review)" < "$(review_open_findings_file)"
+    log_warn "reviewer findings still open: $(review_open_findings_file)"
+  fi
   log_info "pretty run log: $MDLOG"
   restore_base
   KEEP_AGENT_WORKSPACE=0
@@ -192,15 +207,28 @@ log_step "[8/8] Publish — push branch, open PR, notify Slack"
 push_branch "$BRANCH"
 log_ok "pushed $BRANCH to origin"
 REPORT="tasks/seo/reports/${SEO_RUN_DATE}.md"
+REPORT_PUBLISHED=0
 BODY="$REPO_PATH/$REPORT"
-[[ -f "$BODY" ]] || {
+if [[ -f "$BODY" ]]; then
+  REPORT_PUBLISHED=1
+else
   BODY="$(mktemp)"
   printf 'SEO Autopilot %s — see commits.\n' "$SEO_RUN_DATE" > "$BODY"
-}
+fi
+if [[ "$REVIEW_OPEN" -eq 1 ]]; then
+  # Open reviewer findings lead the PR body so they are read before the report.
+  BODY_WITH_FINDINGS="$(mktemp)"
+  { cat "$(review_open_findings_file)"; printf '\n---\n\n'; cat "$BODY"; } > "$BODY_WITH_FINDINGS"
+  BODY="$BODY_WITH_FINDINGS"
+fi
 TITLE="seo: weekly improvements ($SEO_RUN_DATE) — $DOMAIN"
-if [[ "$DRAFT" -eq 1 ]]; then
+if [[ "$BUILD_FAILED" -eq 1 ]]; then
   TITLE="[needs-fix] $TITLE"
   PR_LABELS="${PR_LABELS:+$PR_LABELS,}needs-fix"
+fi
+if [[ "$REVIEW_OPEN" -eq 1 ]]; then
+  TITLE="[needs-review] $TITLE"
+  PR_LABELS="${PR_LABELS:+$PR_LABELS,}needs-review"
 fi
 PR_URL="$(open_or_update_pr "$BRANCH" "$TITLE" "$BODY" "$DRAFT")"
 [[ -n "$PR_URL" ]] || {
@@ -213,11 +241,18 @@ log_ok "PR ready: $PR_URL"
 md_commit_report
 
 REPORT_URL=""
-if [[ -f "$BODY" && "$BODY" == "$REPO_PATH/$REPORT" ]]; then
+if [[ "$REPORT_PUBLISHED" -eq 1 ]]; then
   REPORT_URL="https://github.com/$(repo_slug)/blob/${BRANCH}/${REPORT}"
   log_ok "report on GitHub: $REPORT_URL"
 fi
 SUMMARY="$(cd "$REPO_PATH"; $GIT log --oneline "${BASE_BRANCH}..HEAD" | head -6)"
+[[ "$BUILD_FAILED" -eq 1 ]] && SUMMARY="${SUMMARY}
+🧱 Build still failing — opened as a DRAFT (needs-fix)"
+[[ "$REVIEW_OPEN" -eq 1 ]] && SUMMARY="${SUMMARY}
+⚠️ Reviewer findings still open — opened as a DRAFT (needs-review); read them in the PR body"
+VISIBILITY_LINE="$(visibility_summary_line)"
+[[ -n "$VISIBILITY_LINE" ]] && SUMMARY="${SUMMARY}
+📈 ${VISIBILITY_LINE}"
 [[ -n "$REPORT_URL" ]] && SUMMARY="${SUMMARY}
 📄 Report: ${REPORT_URL}"
 slack_success "$SLUG" "$PR_URL" "$SUMMARY"

@@ -55,10 +55,10 @@ flowchart TD
 
     R["1 · Researcher<br/>Ubersuggest tools only — no file access"]
     P["2 · Planner<br/>reads the source, may not edit anything"]
-    S["3 · Four specialists, in turn<br/>meta · schema · a11y · content<br/>each edits only its own listed paths"]
+    S["3 · Five specialists, in turn<br/>meta · schema · a11y · content · aeo<br/>each edits only its own listed paths"]
     T["4 · Report writer<br/>may write exactly one file"]
     V{"5 · Reviewer<br/>read-only — approves or rejects the diff"}
-    G1["6 · Scope and secret gate<br/>allowlist · denylist · caps · gitleaks<br/>plain code, no model involved"]
+    G1["6 · Scope, AEO and secret gate<br/>allowlist · denylist · caps · robots/snippet/date checks · gitleaks<br/>plain code, no model involved"]
     G2["7 · Isolated build<br/>container, no network, no credentials<br/>plain code, no model involved"]
     F["8 · Final checks, then publish<br/>pull request + Slack — never a merge"]
 
@@ -69,6 +69,8 @@ flowchart TD
     V -->|"approved"| G1
     V -->|"critical / high"| RS["Reviser<br/>flagged paths only · once"]
     RS -->|"report rewritten, re-reviewed"| T
+    V -->|"still high after revision → draft PR, needs-review"| G1
+    V -->|"critical survives"| STOP
     G1 -->|"in scope, nothing leaked"| G2
     G1 -->|"fail"| STOP["Abort + Slack alert"]
     G2 -->|"build passed"| F
@@ -77,23 +79,39 @@ flowchart TD
 ```
 
 Steps 6 and 7 are ordinary shell code, not agents. The reviser and the build fixer are the
-only second chances in the system, and each runs **at most once** — a run that still fails
-opens a draft PR labelled `needs-fix` rather than looping until it convinces itself.
+only second chances in the system, and each runs **at most once**. A build that still fails
+opens a draft PR labelled `needs-fix`; a review that still objects on factual or consistency
+grounds opens a draft PR labelled `needs-review` with the findings on top, so the work
+reaches a human rather than being discarded. Only a surviving `critical` finding (security
+or integrity) ends the run with no PR. A candidate is never reviewed twice unchanged.
 
-1. The **researcher** queries Ubersuggest and returns at most thirty findings. It has no
-   filesystem tools, so nothing it reads can touch your code.
+1. The **researcher** queries Ubersuggest and returns at most thirty findings. Alongside the
+   classical audit it reads the project's AI Search Visibility data — which tracked prompts
+   ChatGPT and Gemini answer without naming the brand, and which competitors they name —
+   and turns each absent prompt into an `aeo` finding with the page format that would
+   answer it. It has no filesystem tools, so nothing it reads can touch your code.
 2. The **planner** reads your actual source and turns supported findings into tasks. Its
    `paths` array is an authorisation boundary: if it cannot list every file a change would
-   touch, it must defer the finding instead.
-3. Four **specialists** — titles and meta, structured data, accessibility, page copy — run
-   one after another. Each is handed only its own category's file list. A specialist that
-   gets blocked resets the workspace rather than leaving half a change behind.
-4. The **report writer** documents what actually changed versus what was deferred, and may
-   write precisely one file: `tasks/seo/reports/<date>.md`.
+   touch, it must defer the finding instead. Findings that need facts the repository does
+   not hold (accuracy studies, case-study numbers, reviewer credentials) are deferred as
+   human tasks, never invented.
+3. Five **specialists** — titles and meta, structured data, accessibility, page copy, and
+   answer-engine visibility (`aeo`: comparison, alternatives, audience and integration
+   pages; answer-first rewrites with sourced statistics) — run one after another. Each is
+   handed only its own category's file list. A specialist that gets blocked resets the
+   workspace rather than leaving half a change behind.
+4. The **report writer** documents what actually changed versus what was deferred, adds the
+   AI-visibility trend, and ends with the **off-site action queue** — the listicles,
+   review-site profiles and facts that only a human can supply, each with a draft pitch.
+   It may write precisely one file: `tasks/seo/reports/<date>.md`.
 5. The **reviewer** reads the whole diff cold and rejects anything unsupported, off-topic,
-   or suspicious. Any critical or high finding fails the run.
-6. Then the model steps out of the way: scope and cap checks, a binary-file rejection, and
-   two secret scans run as ordinary code.
+   or suspicious — including unsourced numbers, invented reviews or claims, templated
+   variant pages, and cosmetic date bumps. A critical or high finding sends the diff to the
+   reviser once; what the re-review still objects to reaches you as a draft PR.
+6. Then the model steps out of the way: scope and cap checks, a binary-file rejection, the
+   AEO eligibility checks (no whole-site robots `Disallow`, no new `noindex`/`nosnippet`,
+   no modified-date change without real content change), and two secret scans run as
+   ordinary code.
 7. The project builds in a container with no network and no credentials. Dependencies
    install in a separate, earlier phase.
 8. The gates run once more against the real repository, then the branch is pushed and a
@@ -108,9 +126,9 @@ much damage that role could do at its worst.
 
 | Role | Ubersuggest | Read files | Write files | Shell · git · web | Hands over |
 | --- | :---: | :---: | :---: | :---: | --- |
-| **researcher** | ● | ○ | ○ | ○ | findings, capped at 30 |
+| **researcher** | ● | ○ | ○ | ○ | findings, capped at 30, plus the AI-visibility snapshot |
 | **planner** | ○ | ● | ○ | ○ | tasks + the exact paths each may touch |
-| **4 specialists** | ○ | ● | ● *planned paths* | ○ | changed / skipped / blocked, per category |
+| **5 specialists** | ○ | ● | ● *planned paths* | ○ | changed / skipped / blocked, per category |
 | **report writer** | ○ | ● | ● *one file* | ○ | this week's Markdown report |
 | **reviewer** | ○ | ● | ○ | ○ | a verdict and severity-rated findings |
 | *reviser* (only after a rejection) | ○ | ● | ● *flagged paths* | ○ | status JSON |
@@ -149,7 +167,8 @@ reaching for it.
 deterministic. A confident-sounding agent cannot talk its way past any of them.
 
 **Bound the retries.** One revision after a rejection. One repair after a failed build. Then
-it stops and asks a human.
+it stops and asks a human — by publishing what it has as a draft with the objections
+attached, not by throwing the work away.
 
 ---
 

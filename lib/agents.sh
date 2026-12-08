@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-AGENT_CATEGORIES=(meta schema a11y content)
+AGENT_CATEGORIES=(meta schema a11y content aeo)
 
 init_agent_audit() {
   AGENT_AUDIT="$SEO_AUTOPILOT_HOME/logs/$SLUG/$SEO_RUN_DATE.agents.json"
@@ -20,7 +20,7 @@ init_agent_audit() {
         findings: 0,
         tasks: 0,
         deferred: 0,
-        tasks_by_category: {meta:0,schema:0,a11y:0,content:0}
+        tasks_by_category: {meta:0,schema:0,a11y:0,content:0,aeo:0}
       }
     }' > "$AGENT_AUDIT" || return 1
   chmod 600 "$AGENT_AUDIT"
@@ -76,12 +76,50 @@ _audit_set_summary() {
        meta: ([$plan[0].tasks[] | select(.category=="meta")] | length),
        schema: ([$plan[0].tasks[] | select(.category=="schema")] | length),
        a11y: ([$plan[0].tasks[] | select(.category=="a11y")] | length),
-       content: ([$plan[0].tasks[] | select(.category=="content")] | length)
+       content: ([$plan[0].tasks[] | select(.category=="content")] | length),
+       aeo: ([$plan[0].tasks[] | select(.category=="aeo")] | length)
      }' "$AGENT_AUDIT" > "$tmp" || {
        rm -f "$tmp"; return 1;
      }
   chmod 600 "$tmp"
   mv -f "$tmp" "$AGENT_AUDIT"
+}
+
+_visibility_log() { printf '%s' "$SEO_AUTOPILOT_HOME/logs/$SLUG/visibility.jsonl"; }
+
+# Append this run's AI Search Visibility snapshot (if research produced one)
+# so later runs, the report, and Slack can show a trend. Missing data is not an
+# error: classical SEO findings still drive the run.
+record_visibility_snapshot() {
+  local findings="$1" log tmp
+  jq -e '.visibility | type == "object"' "$findings" >/dev/null 2>&1 || return 0
+  log="$(_visibility_log)"
+  mkdir -p "$(dirname "$log")"
+  tmp="$(mktemp "$(dirname "$log")/.visibility.XXXXXX")"
+  [[ -f "$log" ]] && cat "$log" > "$tmp"
+  jq -c --arg run_date "$SEO_RUN_DATE" '{run_date: $run_date} + .visibility' \
+    "$findings" >> "$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 600 "$tmp"
+  mv -f "$tmp" "$log"
+}
+
+# One-line trend, e.g. "AI visibility: 3.3% (▲ 0.5 pts) · rank 4 · 7 mentions".
+# Prints nothing when no snapshot exists.
+visibility_summary_line() {
+  local log; log="$(_visibility_log)"
+  [[ -s "$log" ]] || return 0
+  jq -s -r '
+    .[-1] as $c |
+    (if length > 1 then .[-2] else null end) as $p |
+    ($c.visibility_pct // 0) as $v |
+    (if $p then ($v - ($p.visibility_pct // 0)) else null end) as $d |
+    "AI visibility: \($v)% " +
+    (if $d == null then "(first snapshot)"
+     elif $d >= 0 then "(▲ \($d * 10 | round / 10) pts)"
+     else "(▼ \(-$d * 10 | round / 10) pts)" end) +
+    " · rank " + (if $c.avg_rank == null then "—" else ($c.avg_rank | tostring) end) +
+    " · \($c.mentions // 0) mentions"
+  ' "$log" 2>/dev/null || true
 }
 
 _write_agent_runtime_config() {
@@ -123,7 +161,7 @@ _agent_prompt() {
   local role="$1" category="${2:-}"
   local template="$SEO_AUTOPILOT_HOME/commands/agents/$role.md"
   [[ -f "$template" ]] || {
-    echo "missing agent prompt: $template" >&2
+    log_err "missing agent prompt: $template"
     return 1
   }
   {
@@ -161,6 +199,21 @@ _agent_prompt() {
       cat "$AGENT_OUTPUTS/revise-paths.txt"
       printf '%s\n' '--- END TRUSTED EXACT REVIEW-REVISION PATH ALLOWLIST ---'
     fi
+    if [[ "$role" == "report" && -s "$(_visibility_log)" ]]; then
+      printf '\n--- TRUSTED VISIBILITY HISTORY (oldest first, one JSON object per run) ---\n'
+      tail -6 "$(_visibility_log)"
+      printf '%s\n' '--- END TRUSTED VISIBILITY HISTORY ---'
+    fi
+    if [[ "$role" == "report" ]]; then
+      local c
+      printf '\n--- UNTRUSTED SPECIALIST DEFERRALS (work intentionally not done; needs a human or a later run) ---\n'
+      for c in "${AGENT_CATEGORIES[@]}"; do
+        [[ -f "$AGENT_OUTPUTS/$c.json" ]] || continue
+        jq -c --arg category "$c" '{category: $category, deferred: (.deferred // [])} | select(.deferred | length > 0)' \
+          "$AGENT_OUTPUTS/$c.json" 2>/dev/null || true
+      done
+      printf '%s\n' '--- END UNTRUSTED SPECIALIST DEFERRALS ---'
+    fi
     if [[ "$role" == "fix" && -f "$AGENT_OUTPUTS/build.log" ]]; then
       printf '\n--- UNTRUSTED BUILD OUTPUT (LAST 200 LINES) ---\n'
       tail -200 "$AGENT_OUTPUTS/build.log"
@@ -184,7 +237,9 @@ _agent_raw_is_transient_error() {
       ((.api_error_status // 0) as $status |
         ([429, 500, 502, 503, 504, 529] | index($status)) != null) or
       ((.result // "") | test(
-        "overload|rate.?limit|temporar|try again|service unavailable|gateway timeout";
+        "overload|rate.?limit|temporar|try again|service unavailable|gateway timeout|" +
+        "connection (closed|reset|error|refused)|mid-response|socket hang up|" +
+        "ECONNRESET|ECONNREFUSED|ETIMEDOUT|timed out|network error|fetch failed";
         "i"
       ))
     )
@@ -217,7 +272,7 @@ _invoke_agent() {
   # built-in tools, disabled slash commands, and the single strict MCP config.
   [[ "$role" == "research" ]] || args+=(--safe-mode)
   [[ -f "$schema" ]] || {
-    echo "missing agent output schema: $schema" >&2
+    log_err "missing agent output schema: $schema"
     return 1
   }
   args+=(--json-schema "$(jq -c . "$schema")")
@@ -282,14 +337,22 @@ run_research_agent() {
   jq -e '.tools_used | type == "array" and
     any(.[]; startswith("mcp__ubersuggest__"))' \
     "$AGENT_OUTPUTS/findings.json" >/dev/null || {
-      echo "research agent did not report any Ubersuggest tool usage" >&2
+      log_err "research agent did not report any Ubersuggest tool usage"
       return 1
     }
   _audit_set_agent research "$AGENT_OUTPUTS/findings.json" || return 1
-  local findings tools
+  record_visibility_snapshot "$AGENT_OUTPUTS/findings.json" || return 1
+  local findings tools aeo visibility
   findings="$(jq '.findings | length' "$AGENT_OUTPUTS/findings.json")"
+  aeo="$(jq '[.findings[] | select(.kind=="aeo")] | length' "$AGENT_OUTPUTS/findings.json")"
   tools="$(jq -r '.tools_used | join(", ")' "$AGENT_OUTPUTS/findings.json")"
-  log_info "research: $findings finding(s) · tools: $tools"
+  log_info "research: $findings finding(s) · aeo $aeo · tools: $tools"
+  visibility="$(visibility_summary_line)"
+  if [[ -n "$visibility" ]]; then
+    log_info "$visibility"
+  else
+    log_skip "no AI visibility data (no Ubersuggest brand for $UBERSUGGEST_TARGET?)"
+  fi
 }
 
 run_planning_agent() {
@@ -297,7 +360,7 @@ run_planning_agent() {
   jq -e '.tasks | type == "array"' "$AGENT_OUTPUTS/plan.json" >/dev/null \
     || return 1
   _audit_set_agent plan "$AGENT_OUTPUTS/plan.json" || return 1
-  local findings tasks deferred meta schema a11y content
+  local findings tasks deferred meta schema a11y content aeo
   findings="$(jq '.findings | length' "$AGENT_OUTPUTS/findings.json")"
   tasks="$(jq '.tasks | length' "$AGENT_OUTPUTS/plan.json")"
   deferred="$(jq '(.deferred // []) | length' "$AGENT_OUTPUTS/plan.json")"
@@ -305,8 +368,9 @@ run_planning_agent() {
   schema="$(jq '[.tasks[] | select(.category=="schema")] | length' "$AGENT_OUTPUTS/plan.json")"
   a11y="$(jq '[.tasks[] | select(.category=="a11y")] | length' "$AGENT_OUTPUTS/plan.json")"
   content="$(jq '[.tasks[] | select(.category=="content")] | length' "$AGENT_OUTPUTS/plan.json")"
+  aeo="$(jq '[.tasks[] | select(.category=="aeo")] | length' "$AGENT_OUTPUTS/plan.json")"
   _audit_set_summary "$findings" "$tasks" "$deferred" || return 1
-  log_info "plan: $tasks task(s) · meta $meta · schema $schema · a11y $a11y · content $content · deferred $deferred"
+  log_info "plan: $tasks task(s) · meta $meta · schema $schema · a11y $a11y · content $content · aeo $aeo · deferred $deferred"
 }
 
 run_category_agents() {
@@ -317,7 +381,7 @@ run_category_agents() {
     if ! _invoke_agent implement "Read,Grep,Glob,Edit,Write" \
       "$AGENT_OUTPUTS/$category.json" "$category"; then
       $GIT -C "$AGENT_WORKSPACE" reset --hard -q "$before"
-      echo "$category agent failed; refusing a partial implementation" >&2
+      log_err "$category agent failed; refusing a partial implementation"
       return 1
     fi
     _audit_set_agent "$category" "$AGENT_OUTPUTS/$category.json" || return 1
@@ -327,15 +391,23 @@ run_category_agents() {
       (.skipped | type == "array") and
       (.blocked | type == "array")
     ' "$AGENT_OUTPUTS/$category.json" >/dev/null || {
-      echo "$category agent returned an invalid implementation status" >&2
+      log_err "$category agent returned an invalid implementation status"
       $GIT -C "$AGENT_WORKSPACE" reset --hard -q "$before"
       return 1
     }
     if [[ "$(jq '.blocked | length' "$AGENT_OUTPUTS/$category.json")" -gt 0 ]]; then
-      echo "$category agent was blocked; refusing to report a partial success" >&2
+      log_err "$category agent was blocked: $(jq -r '[.blocked[] | "\(.path): \(.reason)"] | join(" | ")' "$AGENT_OUTPUTS/$category.json")"
+      log_err "$category agent was blocked; refusing to report a partial success"
       $GIT -C "$AGENT_WORKSPACE" reset --hard -q "$before"
       return 1
     fi
+    # Deferrals are intentional non-work (cap budget, facts a human must
+    # supply, claims outside the allowlist). They are surfaced in the report,
+    # never treated as a failed implementation.
+    local deferred_n
+    deferred_n="$(jq '(.deferred // []) | length' "$AGENT_OUTPUTS/$category.json")"
+    [[ "$deferred_n" -gt 0 ]] &&
+      log_warn "$category: $deferred_n deferred item(s) for the report — $(jq -r '[.deferred[] | .path] | join(", ")' "$AGENT_OUTPUTS/$category.json")"
     if agent_workspace_has_changes; then
       local changed planned f
       local unplanned=()
@@ -353,8 +425,14 @@ run_category_agents() {
         log_err "planner must explicitly authorize every companion path"
         return 1
       fi
-      validate_agent_workspace || return 1
+      # Commit first: the guards diff BASE...HEAD, so pending edits would
+      # otherwise go unchecked here and surface one agent later, blamed on it.
       commit_agent_changes "$category" || return 1
+      validate_agent_workspace || {
+        $GIT -C "$AGENT_WORKSPACE" reset --hard -q "$before"
+        log_err "$category agent's changes failed validation; discarded"
+        return 1
+      }
       log_info "$category: $(printf '%s\n' "$changed" | grep -c . || true) changed file(s) accepted"
     else
       log_skip "$category agent made no changes"
@@ -369,7 +447,7 @@ run_report_agent() {
     local changed expected="tasks/seo/reports/$SEO_RUN_DATE.md"
     changed="$($GIT -C "$AGENT_WORKSPACE" status --porcelain --untracked-files=all | sed 's/^...//')"
     [[ "$changed" == "$expected" ]] || {
-      echo "report agent may write only $expected" >&2
+      log_err "report agent may write only $expected"
       return 1
     }
     validate_agent_workspace || return 1
@@ -379,13 +457,54 @@ run_report_agent() {
   fi
 }
 
+_review_summary() { # review.json -> "N critical · M high · K medium/low — paths"
+  jq -r '
+    (.findings // []) as $f |
+    "\([$f[] | select(.severity=="critical")] | length) critical · " +
+    "\([$f[] | select(.severity=="high")] | length) high · " +
+    "\([$f[] | select(.severity=="medium" or .severity=="low")] | length) medium/low" +
+    (([$f[] | select(.severity=="critical" or .severity=="high") | .path] | unique) as $p |
+     if ($p | length) > 0 then " — " + ($p | join(", ")) else "" end)
+  ' "$1" 2>/dev/null || true
+}
+
+review_has_critical() { # review.json
+  jq -e 'any((.findings // [])[]; .severity == "critical")' "$1" >/dev/null 2>&1
+}
+
 run_review_agent() {
   _invoke_agent review "Read,Grep,Glob" "$AGENT_OUTPUTS/review.json" || return 1
   _audit_set_agent review "$AGENT_OUTPUTS/review.json" || return 1
   jq -e '.approved == true' "$AGENT_OUTPUTS/review.json" >/dev/null || {
-    echo "review agent rejected the candidate changes" >&2
+    log_warn "review rejected the candidate: $(_review_summary "$AGENT_OUTPUTS/review.json")"
     return 1
   }
+}
+
+review_open_findings_file() { printf '%s' "$AGENT_OUTPUTS/review-open.md"; }
+
+# Record the findings a human must judge. Called only for a candidate the
+# reviewer still rejects after its one revision pass and that holds no
+# critical finding; run.sh turns REVIEW_OPEN into a draft PR (needs-review).
+_flag_review_open() { # review.json
+  local file="$1" out line
+  out="$(review_open_findings_file)"
+  REVIEW_OPEN=1
+  {
+    printf '## Reviewer findings still open — needs-review\n\n'
+    printf 'The read-only reviewer did not approve this candidate after its one revision pass. It is published as a draft so a human can judge; nothing was merged.\n\n'
+    jq -r '(.findings // [])[] | . as $f |
+      "- **\($f.severity)** `\($f.path)`" +
+      ((($f.paths // []) | map(select(. != $f.path))) as $more |
+        if ($more | length) > 0 then " (also " + ($more | join(", ")) + ")" else "" end) +
+      ": \($f.reason)"' "$file"
+    printf '\n_Reviewer summary:_ %s\n' "$(jq -r '.summary // ""' "$file")"
+  } > "$out"
+  chmod 600 "$out"
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && log_warn "open finding: $line"
+  done < <(jq -r '(.findings // [])[] | select(.severity=="critical" or .severity=="high") |
+    "[\(.severity)] \(.path): \(.reason | .[0:300])"' "$file")
 }
 
 run_review_revision_agent() {
@@ -393,13 +512,17 @@ run_review_revision_agent() {
   local candidate_paths changed path
   local unapproved=()
 
+  # A finding may name one path or several (`paths`); the revision allowlist
+  # is the union, so a pattern flagged across sibling files can be fixed in one
+  # pass instead of failing the run on the files the reviser could not touch.
   jq -r '
     (.findings // [])[] |
     select(.severity == "critical" or .severity == "high") |
-    .path
+    (.path, ((.paths // [])[])) |
+    select(type == "string" and length > 0)
   ' "$AGENT_OUTPUTS/review.json" | sort -u > "$paths_file"
   [[ -s "$paths_file" ]] || {
-    echo "review rejected the candidate without an actionable critical/high path" >&2
+    log_err "review rejected the candidate without an actionable critical/high path"
     return 1
   }
 
@@ -411,7 +534,7 @@ run_review_revision_agent() {
       unapproved+=("$path")
   done < "$paths_file"
   if [[ "${#unapproved[@]}" -gt 0 ]]; then
-    echo "review revision requested paths outside the candidate diff: ${unapproved[*]}" >&2
+    log_err "review revision requested paths outside the candidate diff: ${unapproved[*]}"
     return 1
   fi
 
@@ -423,15 +546,15 @@ run_review_revision_agent() {
     (.skipped | type == "array") and
     (.blocked | type == "array")
   ' "$AGENT_OUTPUTS/revise.json" >/dev/null || {
-    echo "review revision agent returned an invalid status" >&2
+    log_err "review revision agent returned an invalid status"
     return 1
   }
   [[ "$(jq '.blocked | length' "$AGENT_OUTPUTS/revise.json")" -eq 0 ]] || {
-    echo "review revision agent was blocked" >&2
+    log_err "review revision agent was blocked"
     return 1
   }
   agent_workspace_has_changes || {
-    echo "review revision agent made no changes" >&2
+    log_err "review revision agent made no changes"
     return 1
   }
 
@@ -440,32 +563,69 @@ run_review_revision_agent() {
   while IFS= read -r path; do
     [[ -n "$path" ]] || continue
     grep -Fqx -- "$path" "$paths_file" || {
-      echo "review revision agent changed an unauthorized path: $path" >&2
+      log_err "review revision agent changed an unauthorized path: $path"
       return 1
     }
   done <<< "$changed"
 
-  validate_agent_workspace || return 1
+  local before; before="$($GIT -C "$AGENT_WORKSPACE" rev-parse HEAD)"
   commit_agent_changes review-fix || return 1
+  validate_agent_workspace || {
+    $GIT -C "$AGENT_WORKSPACE" reset --hard -q "$before"
+    log_err "review revision changes failed validation; discarded"
+    return 1
+  }
   log_info "review revision: $(printf '%s\n' "$changed" | grep -c . || true) changed file(s) accepted"
 }
 
+# Review policy, in order:
+#   1. An unchanged candidate is not reviewed twice — a second pass over the
+#      same bytes only adds model variance and cost.
+#   2. The first rejection gets exactly one path-locked revision pass, then a
+#      refreshed report and an independent re-review.
+#   3. A candidate still rejected after that is published as a DRAFT PR
+#      (needs-review) carrying the open findings, so an hour of reviewed work
+#      reaches a human instead of being discarded.
+#   4. A critical finding (security or integrity) that survives always aborts.
 ensure_review_approved() {
-  if run_review_agent; then
+  local head; head="$($GIT -C "$AGENT_WORKSPACE" rev-parse HEAD)"
+  if [[ "${REVIEW_VERDICT_SHA:-}" == "$head" ]]; then
+    log_skip "candidate unchanged since the last review verdict — not re-reviewing"
     return 0
   fi
-  [[ "${REVIEW_REVISION_USED:-0}" -eq 0 ]] || return 1
-
-  REVIEW_REVISION_USED=1
-  cp "$AGENT_OUTPUTS/review.json" "$AGENT_OUTPUTS/review-initial.json"
-  _audit_set_agent review_initial "$AGENT_OUTPUTS/review-initial.json" || return 1
-  log_warn "review rejected candidate — attempting one path-locked revision pass"
-  run_review_revision_agent || return 1
-
-  # The report was written before review. Refresh it so the final artifact
-  # describes the revised candidate rather than the rejected version.
-  run_report_agent || return 1
-  run_review_agent
+  if run_review_agent; then
+    REVIEW_VERDICT_SHA="$head"
+    return 0
+  fi
+  if [[ "${REVIEW_REVISION_USED:-0}" -eq 0 ]]; then
+    REVIEW_REVISION_USED=1
+    cp "$AGENT_OUTPUTS/review.json" "$AGENT_OUTPUTS/review-initial.json"
+    _audit_set_agent review_initial "$AGENT_OUTPUTS/review-initial.json" || return 1
+    log_warn "review rejected candidate — attempting one path-locked revision pass"
+    if run_review_revision_agent; then
+      # The report was written before review. Refresh it so the final artifact
+      # describes the revised candidate rather than the rejected version.
+      run_report_agent || return 1
+      head="$($GIT -C "$AGENT_WORKSPACE" rev-parse HEAD)"
+      if run_review_agent; then
+        REVIEW_VERDICT_SHA="$head"
+        return 0
+      fi
+    else
+      log_warn "revision pass produced no acceptable change — the reviewed candidate stands as is"
+      $GIT -C "$AGENT_WORKSPACE" reset --hard -q "$head"
+      $GIT -C "$AGENT_WORKSPACE" clean -fdq
+      cp "$AGENT_OUTPUTS/review-initial.json" "$AGENT_OUTPUTS/review.json"
+    fi
+  fi
+  if review_has_critical "$AGENT_OUTPUTS/review.json"; then
+    log_err "review holds a critical finding after the revision pass — aborting: $(_review_summary "$AGENT_OUTPUTS/review.json")"
+    return 1
+  fi
+  _flag_review_open "$AGENT_OUTPUTS/review.json"
+  REVIEW_VERDICT_SHA="$head"
+  log_warn "review still rejects the candidate — it will be published as a DRAFT (needs-review) with the open findings"
+  return 0
 }
 
 run_fix_agent() {
@@ -488,7 +648,7 @@ run_agentic_workflow() {
   fi
   run_category_agents || return 1
   if [[ "$($GIT -C "$AGENT_WORKSPACE" rev-list --count "${AGENT_BASE_SHA}..HEAD")" -eq 0 ]]; then
-    echo "planner produced actionable tasks, but specialists produced no source changes" >&2
+    log_err "planner produced actionable tasks, but specialists produced no source changes"
     return 1
   fi
   log_info "agent: report writer"

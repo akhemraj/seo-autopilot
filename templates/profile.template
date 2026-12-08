@@ -17,4 +17,8 @@ BUILD_MEMORY="2g"
 BUILD_CPUS="2"
 PR_LABELS="seo,automated"
 PR_REVIEWERS=""
+# NOTES reaches every edit agent verbatim. The best AEO notes state: the exact
+# brand string, who the named author/reviewer is, published numbers that may be
+# quoted (and that nothing else may be invented), competitors that may be named
+# fairly in comparisons, and the priority prompts/intents to answer.
 NOTES="__NOTES__"

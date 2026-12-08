@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Rejection reasons reach the run log when log.sh is loaded (same helper as
+# git_ops.sh; defined here too because tests source this file on its own).
+declare -F _guard_err >/dev/null 2>&1 || _guard_err() {
+  if declare -F log_err >/dev/null 2>&1; then log_err "$*"; else printf '%s\n' "$*" >&2; fi
+}
+
 _scan_known_secret() {
   local value="$1" label="$2" tree="$3"
   [[ -z "$value" ]] && return 0
   if printf '%s\n' "$value" | $GIT -C "$tree" grep -F -q -f -; then
-    echo "secret scan: candidate changes contain the loaded $label" >&2
+    _guard_err "secret scan: candidate changes contain the loaded $label"
     return 1
   fi
 }
@@ -13,11 +19,11 @@ _scan_known_secret() {
 _scan_candidate_additions() {
   local tree="$1" file
   [[ -n "${BASE_BRANCH:-}" ]] || {
-    echo "secret scan: BASE_BRANCH is required" >&2
+    _guard_err "secret scan: BASE_BRANCH is required"
     return 1
   }
   $GIT -C "$tree" rev-parse --verify "${BASE_BRANCH}^{commit}" >/dev/null || {
-    echo "secret scan: cannot resolve candidate baseline $BASE_BRANCH" >&2
+    _guard_err "secret scan: cannot resolve candidate baseline $BASE_BRANCH"
     return 1
   }
 
@@ -48,7 +54,7 @@ scan_workspace_secrets() {
   _scan_known_secret "${SLACK_WEBHOOK_URL:-}" "Slack webhook" "$tree" || return 1
 
   if ! command -v "${GITLEAKS:-gitleaks}" >/dev/null 2>&1; then
-    echo "gitleaks is required for agentic runs (install with: brew install gitleaks)" >&2
+    _guard_err "gitleaks is required for agentic runs (install with: brew install gitleaks)"
     return 1
   fi
   _scan_candidate_additions "$tree"
@@ -59,7 +65,7 @@ assert_safe_file_modes() {
   bad="$($GIT -C "$tree" diff --summary "$AGENT_BASE_SHA...HEAD" |
     awk '/ create mode 120000| create mode 160000| mode change .* => 120000| mode change .* => 160000/{print}')"
   [[ -z "$bad" ]] || {
-    echo "safety guard: symlinks and submodules are not permitted" >&2
+    _guard_err "safety guard: symlinks and submodules are not permitted"
     return 1
   }
 }
@@ -92,7 +98,7 @@ _dependency_install_command() {
   elif [[ -f "$tree/package-lock.json" || -f "$tree/npm-shrinkwrap.json" ]]; then
     printf '%s' 'npm ci --ignore-scripts'
   elif [[ -f "$tree/package.json" ]]; then
-    echo "automatic dependency preparation requires a lockfile; set a trusted DEPENDENCY_CMD explicitly to override" >&2
+    _guard_err "automatic dependency preparation requires a lockfile; set a trusted DEPENDENCY_CMD explicitly to override"
     return 1
   fi
 }
@@ -100,11 +106,11 @@ _dependency_install_command() {
 _isolated_container() {
   local tree="$1" network="$2" command="$3"
   [[ "${BUILD_ISOLATION:-docker}" == "docker" ]] || {
-    echo "BUILD_ISOLATION must be 'docker'; host builds of agent-written code are refused" >&2
+    _guard_err "BUILD_ISOLATION must be 'docker'; host builds of agent-written code are refused"
     return 1
   }
   command -v "${DOCKER:-docker}" >/dev/null 2>&1 || {
-    echo "Docker/Colima is required for isolated builds" >&2
+    _guard_err "Docker/Colima is required for isolated builds"
     return 1
   }
   env -u GH_TOKEN -u SLACK_WEBHOOK_URL "${DOCKER:-docker}" run --rm \
@@ -147,14 +153,14 @@ run_isolated_build() {
 cleanup_build_workspace() {
   local tree="$1"
   [[ -n "${AGENT_WORKSPACE:-}" && "$tree" == "$AGENT_WORKSPACE" ]] || {
-    echo "refusing to clean an unrecognized build workspace" >&2
+    _guard_err "refusing to clean an unrecognized build workspace"
     return 1
   }
   local dirty=0
   $GIT -C "$tree" diff --quiet || dirty=1
   $GIT -C "$tree" diff --cached --quiet || dirty=1
   if [[ "$dirty" -eq 1 ]]; then
-    echo "isolated build modified tracked files; discarding those side effects" >&2
+    _guard_err "isolated build modified tracked files; discarding those side effects"
     $GIT -C "$tree" reset --hard -q HEAD
   fi
   # Dependency directories and build output are untracked in this disposable,

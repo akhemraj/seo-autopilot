@@ -50,11 +50,12 @@ done
 [ -n "${SLACK_WEBHOOK_URL:-}" ] && touch "'"$MOCK_LOG"'/agent-secret-leak"
 [ "${CLAUDE_CODE_DISABLE_AUTO_MEMORY:-}" == 1 ] || touch "'"$MOCK_LOG"'/agent-memory-enabled"
 if [[ "$args" == *"seo-research"* ]]; then
-  echo '"'"'{"findings":[],"tools_used":["mcp__ubersuggest__site_audit"],"summary":"ok"}'"'"'
+  echo '"'"'{"findings":[],"tools_used":["mcp__ubersuggest__site_audit"],"summary":"ok","visibility":{"visibility_pct":3.3,"avg_rank":4,"mentions":7}}'"'"'
 elif [[ "$args" == *"seo-plan"* ]]; then
   echo '"'"'{"tasks":[{"finding_id":"f1","category":"meta","paths":["app/a.txt"],"change":"test"}],"deferred":[],"summary":"ok"}'"'"'
 elif [[ "$args" == *"seo-implement-meta"* ]]; then
   [[ "${CLAUDE_MAKE_CHANGE:-1}" == 1 ]] && echo change >> app/a.txt
+  [[ -n "${CLAUDE_META_NOINDEX:-}" ]] && echo '"'"'<meta name="robots" content="noindex">'"'"' >> app/a.txt
   echo '"'"'{"category":"meta","changed":["app/a.txt"],"skipped":[],"blocked":[],"summary":"ok"}'"'"'
 elif [[ "$args" == *"seo-implement-schema"* ]]; then
   echo '"'"'{"category":"schema","changed":[],"skipped":[],"blocked":[],"summary":"none"}'"'"'
@@ -62,13 +63,17 @@ elif [[ "$args" == *"seo-implement-a11y"* ]]; then
   echo '"'"'{"category":"a11y","changed":[],"skipped":[],"blocked":[],"summary":"none"}'"'"'
 elif [[ "$args" == *"seo-implement-content"* ]]; then
   echo '"'"'{"category":"content","changed":[],"skipped":[],"blocked":[],"summary":"none"}'"'"'
+elif [[ "$args" == *"seo-implement-aeo"* ]]; then
+  echo '"'"'{"category":"aeo","changed":[],"skipped":[],"blocked":[],"deferred":[{"path":"app/pricing.txt","reason":"needs a human-supplied sourced figure"}],"summary":"none"}'"'"'
 elif [[ "$args" == *"seo-report"* ]]; then
   mkdir -p tasks/seo/reports
   printf "# SEO report\n" > "tasks/seo/reports/$SEO_RUN_DATE.md"
   echo '"'"'{"written":"report","summary":"ok"}'"'"'
 elif [[ "$args" == *"seo-review"* ]]; then
   review_count="$(grep -c "seo-review" "'"$MOCK_LOG"'/claude.log")"
-  if [[ "${CLAUDE_REVIEW_REJECT_ONCE:-0}" == 1 && "$review_count" -eq 1 ]]; then
+  if [[ -n "${CLAUDE_REVIEW_REJECT_ALWAYS:-}" ]]; then
+    echo "{\"approved\":false,\"findings\":[{\"severity\":\"${CLAUDE_REVIEW_REJECT_ALWAYS}\",\"path\":\"app/a.txt\",\"reason\":\"contradiction remains after revision\"}],\"summary\":\"still not approved\"}"
+  elif [[ "${CLAUDE_REVIEW_REJECT_ONCE:-0}" == 1 && "$review_count" -eq 1 ]]; then
     echo '"'"'{"approved":false,"findings":[{"severity":"high","path":"app/a.txt","reason":"contradiction"}],"summary":"revise"}'"'"'
   else
     echo '"'"'{"approved":true,"findings":[],"summary":"ok"}'"'"'
@@ -113,6 +118,8 @@ else echo 'ok'; fi"
   assert_contains "$(mock_stdin claude)" \
     "TRUSTED EXACT PATH ALLOWLIST FOR meta" \
     "implementation agent receives an explicit category path allowlist"
+  assert_contains "$(mock_calls claude)" "seo-implement-aeo" \
+    "aeo specialist runs as the fifth category"
   research_call="$(head -1 "$MOCK_LOG/claude.log")"
   assert_not_contains "$research_call" "--safe-mode" \
     "research agent keeps its explicit Ubersuggest MCP server enabled"
@@ -135,6 +142,35 @@ else echo 'ok'; fi"
   run_log="$(find "$SEO_AUTOPILOT_HOME/logs/demo" -name '*.log' -print -quit)"
   assert_contains "$(cat "$run_log")" \
     "plan: 1 task(s)" "run log records planning counts"
+  assert_contains "$(cat "$run_log")" "· aeo 0 ·" \
+    "run log records the aeo task count"
+  vis="$SEO_AUTOPILOT_HOME/logs/demo/visibility.jsonl"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if [[ -f "$vis" ]]; then pass "visibility snapshot is persisted"; else fail "missing visibility.jsonl"; fi
+  assert_eq "$(jq -s 'length' "$vis" 2>/dev/null)" "1" "one visibility snapshot per run"
+  assert_eq "$(jq -s '.[0].visibility_pct' "$vis" 2>/dev/null)" "3.3" "snapshot keeps the visibility percentage"
+  assert_eq "$(jq -s -r '.[0].run_date' "$vis" 2>/dev/null)" "$(date +%F)" "snapshot is stamped with the run date"
+  assert_eq "$(stat -f '%Lp' "$vis")" "600" "visibility snapshot has mode 600"
+  assert_contains "$(cat "$run_log")" "AI visibility: 3.3%" \
+    "run log shows the AI visibility line"
+  assert_contains "$(mock_stdin claude)" "TRUSTED VISIBILITY HISTORY" \
+    "report agent receives the visibility history"
+  assert_contains "$(mock_stdin claude)" "CATEGORY=aeo" \
+    "aeo specialist receives its category in the trusted run config"
+  assert_contains "$(cat "$run_log")" "aeo: 1 deferred item(s)" \
+    "specialist deferrals are logged, not fatal"
+  assert_contains "$(mock_stdin claude)" "UNTRUSTED SPECIALIST DEFERRALS" \
+    "report agent receives the specialists' deferred items"
+  assert_contains "$(mock_stdin claude)" "needs a human-supplied sourced figure" \
+    "deferred reasons reach the report agent"
+  assert_contains "$(mock_stdin claude)" "Off-site actions" \
+    "report prompt requires the off-site human action queue"
+  assert_contains "$(mock_stdin claude)" "AI visibility" \
+    "report prompt requires the AI visibility section"
+  assert_contains "$(mock_stdin claude)" "Scope of review — this run's diff only" \
+    "reviewer is scoped to the diff, not pre-existing content"
+  assert_contains "$(mock_stdin claude)" "Content that already exists in the tracked source is not yours to audit" \
+    "specialists leave pre-existing content alone"
   assert_eq "$(stat -f '%Lp' "$audit")" "600" "agent audit has mode 600"
 )
 
@@ -143,6 +179,7 @@ else echo 'ok'; fi"
   SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo >/dev/null 2>&1
   assert_contains "$(mock_calls curl)" "/pulls" "full run opens PR via REST"
   assert_contains "$(mock_stdin curl)" "hooks.slack.com" "full run posts slack (URL via stdin)"
+  assert_contains "$(mock_calls curl)" "AI visibility: 3.3%" "Slack success message carries the AI visibility line"
 )
 
 # One fixable critical/high review rejection gets a single path-locked revision
@@ -163,6 +200,96 @@ else echo 'ok'; fi"
     "initial rejected review is retained in the audit"
   assert_eq "$(jq '.agents.review.approved' "$audit")" "true" \
     "revised candidate passes an independent review"
+)
+
+# A single review finding may span several files. Every path it names must
+# reach the revision allowlist, and a revision that skips out-of-scope work
+# (rather than reporting an operational block) must proceed to re-review.
+( setup_site
+  make_mock claude 'args="$*"
+if [[ "$args" == *"seo-research"* ]]; then
+  echo '"'"'{"findings":[],"tools_used":["mcp__ubersuggest__site_audit"],"summary":"ok"}'"'"'
+elif [[ "$args" == *"seo-plan"* ]]; then
+  echo '"'"'{"tasks":[{"finding_id":"f1","category":"meta","paths":["app/a.txt","app/b.txt"],"change":"test"}],"deferred":[],"summary":"ok"}'"'"'
+elif [[ "$args" == *"seo-implement-meta"* ]]; then
+  echo change >> app/a.txt; echo new > app/b.txt
+  echo '"'"'{"category":"meta","changed":["app/a.txt","app/b.txt"],"skipped":[],"blocked":[],"summary":"ok"}'"'"'
+elif [[ "$args" == *"seo-implement-"* ]]; then
+  cat="${args##*seo-implement-}"; cat="${cat%% *}"
+  echo "{\"category\":\"$cat\",\"changed\":[],\"skipped\":[],\"blocked\":[],\"summary\":\"none\"}"
+elif [[ "$args" == *"seo-report"* ]]; then
+  mkdir -p tasks/seo/reports; printf "# SEO report\n" > "tasks/seo/reports/$SEO_RUN_DATE.md"
+  echo '"'"'{"written":"report","summary":"ok"}'"'"'
+elif [[ "$args" == *"seo-review"* ]]; then
+  review_count="$(grep -c "seo-review" "'"$MOCK_LOG"'/claude.log")"
+  if [[ "$review_count" -eq 1 ]]; then
+    echo '"'"'{"approved":false,"findings":[{"severity":"high","path":"app/a.txt","paths":["app/a.txt","app/b.txt"],"reason":"same pattern in both"}],"summary":"revise"}'"'"'
+  else
+    echo '"'"'{"approved":true,"findings":[],"summary":"ok"}'"'"'
+  fi
+elif [[ "$args" == *"seo-revise"* ]]; then
+  echo review-fix >> app/a.txt; echo review-fix >> app/b.txt
+  echo '"'"'{"changed":["app/a.txt","app/b.txt"],"skipped":[{"path":"app/c.txt","reason":"outside the allowlist"}],"blocked":[],"summary":"fixed both"}'"'"'
+fi'
+  SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo --dry-run >/dev/null 2>&1 || true
+  assert_contains "$(mock_stdin claude)" "app/b.txt
+--- END TRUSTED EXACT REVIEW-REVISION PATH ALLOWLIST ---" \
+    "every path named by a review finding reaches the revision allowlist"
+  review_branch="$(git -C "$TARGET_REPO" for-each-ref \
+    --format='%(refname:short)' 'refs/heads/seo/weekly-*' | head -1)"
+  assert_contains "$(git -C "$TARGET_REPO" log --format=%s "${review_branch:-HEAD}" -10)" \
+    "seo(review-fix): automated improvements" \
+    "a multi-file revision with skipped out-of-scope items is accepted"
+)
+
+# A review that still rejects after the single revision pass, with no critical
+# finding, must not discard an hour of reviewed work: it publishes a DRAFT PR
+# labelled needs-review carrying the open findings, and says so on Slack.
+( setup_site
+  CLAUDE_REVIEW_REJECT_ALWAYS=high; export CLAUDE_REVIEW_REJECT_ALWAYS
+  SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo >/dev/null 2>&1 || true
+  assert_contains "$(mock_calls claude)" "seo-revise" \
+    "a rejected review still gets its one revision pass"
+  assert_contains "$(mock_calls curl)" "/pulls" \
+    "still-rejected (high) candidate opens a PR instead of failing"
+  assert_contains "$(mock_calls curl)" '"draft":true' \
+    "still-rejected candidate opens the PR as a draft"
+  assert_contains "$(mock_calls curl)" "needs-review" \
+    "still-rejected candidate is labelled needs-review"
+  assert_contains "$(mock_calls curl)" "contradiction remains after revision" \
+    "the open reviewer findings are in the PR body"
+  assert_contains "$(mock_stdin curl)" "hooks.slack.com" "needs-review run still notifies Slack"
+  assert_contains "$(mock_calls curl)" "needs-review" "Slack message flags needs-review"
+  run_log="$(find "$SEO_AUTOPILOT_HOME/logs/demo" -name '*.log' -print -quit)"
+  assert_contains "$(cat "$run_log")" "needs-review" \
+    "run log explains the needs-review outcome"
+  assert_contains "$(cat "$run_log")" "contradiction remains after revision" \
+    "run log lists the open reviewer finding"
+)
+
+# A critical finding that survives the revision pass still aborts the run,
+# and the log says why.
+( setup_site
+  CLAUDE_REVIEW_REJECT_ALWAYS=critical; export CLAUDE_REVIEW_REJECT_ALWAYS
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo >/dev/null 2>&1; then
+    fail "a surviving critical review finding was published"
+  else
+    pass "a surviving critical review finding aborts the run"
+  fi
+  assert_not_contains "$(mock_calls curl)" "/pulls" "critical rejection opens no PR"
+  run_log="$(find "$SEO_AUTOPILOT_HOME/logs/demo" -name '*.log' -print -quit)"
+  assert_contains "$(cat "$run_log")" "critical" \
+    "run log states the critical rejection"
+)
+
+# An approved candidate that nothing changed afterwards is not reviewed again:
+# a second pass over identical bytes only adds model variance and cost.
+( setup_site
+  SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo >/dev/null 2>&1
+  assert_eq "$(grep -c "seo-review" "$MOCK_LOG/claude.log")" "1" \
+    "an unchanged approved candidate is reviewed exactly once"
+  assert_contains "$(mock_calls curl)" "/pulls" "single-review clean run still publishes"
 )
 
 # no-findings run: planner has no actionable tasks -> no PR, Slack 'no changes'
@@ -270,6 +397,31 @@ fi'
     "transient retry is visible in the run log"
 )
 
+# A dropped connection has no HTTP status; it must still be treated as
+# transient and retried rather than failing the run on the first attempt.
+( setup_site
+  SLEEP=true; export SLEEP
+  make_mock claude 'args="$*"
+if [[ "$args" == *"seo-research"* ]]; then
+  count="$(grep -c "seo-research" "'"$MOCK_LOG"'/claude.log")"
+  if [[ "$count" -eq 1 ]]; then
+    echo '"'"'{"is_error":true,"terminal_reason":"api_error","api_error_status":null,"subtype":"success","result":"API Error: Connection closed mid-response. The response above may be incomplete."}'"'"'
+    exit 1
+  else
+    echo '"'"'{"findings":[],"tools_used":["mcp__ubersuggest__site_audit"],"summary":"retry succeeded"}'"'"'
+  fi
+elif [[ "$args" == *"seo-plan"* ]]; then
+  echo '"'"'{"tasks":[],"deferred":[],"summary":"no actionable tasks"}'"'"'
+fi'
+  SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" \
+    bash "$RUN" demo --dry-run >/dev/null 2>&1 || true
+  research_calls="$(grep -c "seo-research" "$MOCK_LOG/claude.log")"
+  assert_eq "$research_calls" "2" \
+    "a dropped API connection (no status code) is retried"
+  assert_contains "$(mock_calls claude)" "seo-plan" \
+    "planning proceeds after the connection-drop retry succeeds"
+)
+
 # A persistent transient failure stops after the bounded retry count and never
 # reaches planning or publishing.
 ( setup_site
@@ -308,6 +460,7 @@ elif [[ "$args" == *"seo-implement-meta"* ]]; then echo change >> app/a.txt; ech
 elif [[ "$args" == *"seo-implement-schema"* ]]; then echo '"'"'{"category":"schema","changed":[],"skipped":[],"blocked":[]}'"'"'
 elif [[ "$args" == *"seo-implement-a11y"* ]]; then echo '"'"'{"category":"a11y","changed":[],"skipped":[],"blocked":[]}'"'"'
 elif [[ "$args" == *"seo-implement-content"* ]]; then echo '"'"'{"category":"content","changed":[],"skipped":[],"blocked":[]}'"'"'
+elif [[ "$args" == *"seo-implement-aeo"* ]]; then echo '"'"'{"category":"aeo","changed":[],"skipped":[],"blocked":[]}'"'"'
 elif [[ "$args" == *"seo-report"* ]]; then mkdir -p tasks/seo/reports; echo report > "tasks/seo/reports/$SEO_RUN_DATE.md"; echo '"'"'{"written":"report"}'"'"'
 elif [[ "$args" == *"seo-review"* ]]; then echo '"'"'{"approved":true}'"'"'
 elif [[ "$args" == *"seo-fix"* ]]; then echo '"'"'{"changed":[]}'"'"'; fi'
@@ -322,6 +475,9 @@ elif [[ "$args" == *"seo-fix"* ]]; then echo '"'"'{"changed":[]}'"'"'; fi'
   SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo >/dev/null 2>&1 || true
   assert_not_contains "$(mock_calls curl)" "/pulls" "scope violation skips PR"
   assert_contains "$(mock_calls curl)" "failed" "scope violation posts a slack failure notification"
+  run_log="$(find "$SEO_AUTOPILOT_HOME/logs/demo" -name '*.log' -print -quit)"
+  assert_contains "$(cat "$run_log")" "scope_guard:" \
+    "the guard's rejection reason is written to the run log"
 )
 
 # Scope violations must stop before any agent-modified project code is built.
@@ -355,4 +511,22 @@ elif [[ "$args" == *"seo-fix"* ]]; then echo '"'"'{"changed":[]}'"'"'; fi'
   if [[ -e "$MOCK_LOG/build-secret-leak" ]]; then fail "build inherited publishing secrets"; else pass "build runs with publishing secrets stripped"; fi
   assert_contains "$(mock_calls docker)" "/.git:/workspace/.git:ro" \
     "isolated containers mount orchestrator Git metadata read-only"
+)
+
+# A category's changes are validated at its own acceptance (commit, then guard,
+# reset on failure) — not one agent later. beyond10th 2026-10-19: meta's lines
+# tripped aeo_guard only after the content agent had run, so the log blamed
+# content and the content agent's own pending edits were never checked.
+( setup_site; CLAUDE_META_NOINDEX=1; export CLAUDE_META_NOINDEX
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo --dry-run >/dev/null 2>&1; then
+    fail "a noindex introduced by the meta agent must fail the run"
+  else
+    pass "noindex introduced by the meta agent fails the run"
+  fi
+  run_log="$(find "$SEO_AUTOPILOT_HOME/logs/demo" -name '*.log' -print -quit)"
+  assert_contains "$(cat "$run_log")" "meta agent's changes failed validation" \
+    "guard failure is attributed to the category that caused it"
+  assert_not_contains "$(mock_calls claude)" "seo-implement-schema" \
+    "no later category agent runs after a category fails validation"
 )
