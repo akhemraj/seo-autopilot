@@ -9,6 +9,18 @@ from html.parser import HTMLParser
 from urllib.parse import urljoin, urldefrag, urlparse
 
 SKIP = ("script", "style", "noscript")
+TEXT_MAX = 300
+URL_MAX = 500
+H1_MAX = 10
+LINKS_MAX = 200
+JSONLD_TYPES_MAX = 50
+JSONLD_TYPE_LEN = 100
+
+
+def clip(s, n):
+    if s is None:
+        return None
+    return s if len(s) <= n else s[:n]
 
 
 def host_key(url):
@@ -57,8 +69,13 @@ class Facts(HTMLParser):
         elif tag == "a":
             href = a.get("href", "").strip()
             if href:
-                u = urldefrag(urljoin(self.base, href))[0]
-                if urlparse(u).scheme in ("http", "https"):
+                try:
+                    u = urldefrag(urljoin(self.base, href))[0]
+                    ok = urlparse(u).scheme in ("http", "https")
+                    host_key(u)
+                except ValueError:
+                    ok = False
+                if ok:
                     self.links.append(u)
         elif tag == "img":
             if "alt" not in a:
@@ -156,41 +173,49 @@ def main(argv):
     hdrs = read_headers(headers_file)
     ctype = hdrs.get("content-type")
     out = {
-        "url": final_url, "status": to_int(status), "redirects": to_int(redirects),
-        "content_type": ctype, "title": None, "title_len": 0,
+        "url": clip(final_url, URL_MAX), "status": to_int(status), "redirects": to_int(redirects),
+        "content_type": clip(ctype, URL_MAX), "title": None, "title_len": 0,
         "description": None, "description_len": 0, "canonical": None,
-        "meta_robots": None, "x_robots_tag": hdrs.get("x-robots-tag"),
+        "meta_robots": None, "x_robots_tag": clip(hdrs.get("x-robots-tag"), URL_MAX),
         "h1": [], "h2": [], "jsonld_types": [], "jsonld_invalid": 0,
         "word_count": 0, "internal_links": [], "images_missing_alt": 0,
-        "lang": None, "has_og": False, "last_modified": hdrs.get("last-modified"),
+        "lang": None, "has_og": False, "last_modified": clip(hdrs.get("last-modified"), URL_MAX),
     }
     is_html = ctype is None or "html" in ctype.lower()
     if is_html:
         p = Facts(final_url)
+        parse_error = False
         try:
             p.feed(raw.decode("utf-8", errors="replace"))
             p.close()
         except Exception:
-            pass
+            parse_error = True
         types, invalid = [], 0
         for block in p.jsonld:
             try:
                 collect_types(json.loads(block), types)
-            except ValueError:
+            except (ValueError, RecursionError):
                 invalid += 1
         me = host_key(final_url)
         links = []
         for u in p.links:
+            if len(links) >= LINKS_MAX:
+                break
             if host_key(u) == me and u not in links:
-                links.append(u)
+                links.append(clip(u, URL_MAX))
         out.update({
-            "title": p.title, "title_len": len(p.title or ""),
-            "description": p.description, "description_len": len(p.description or ""),
-            "canonical": p.canonical, "meta_robots": p.meta_robots,
-            "h1": p.h1, "h2": p.h2[:10], "jsonld_types": types, "jsonld_invalid": invalid,
+            "title": clip(p.title, TEXT_MAX), "title_len": len(p.title or ""),
+            "description": clip(p.description, TEXT_MAX), "description_len": len(p.description or ""),
+            "canonical": clip(p.canonical, URL_MAX), "meta_robots": clip(p.meta_robots, TEXT_MAX),
+            "h1": [clip(x, TEXT_MAX) for x in p.h1[:H1_MAX]],
+            "h2": [clip(x, TEXT_MAX) for x in p.h2[:10]],
+            "jsonld_types": [clip(t, JSONLD_TYPE_LEN) for t in types[:JSONLD_TYPES_MAX]],
+            "jsonld_invalid": invalid,
             "word_count": p.words, "internal_links": links,
-            "images_missing_alt": p.imgs_no_alt, "lang": p.lang, "has_og": p.has_og,
+            "images_missing_alt": p.imgs_no_alt, "lang": clip(p.lang, TEXT_MAX), "has_og": p.has_og,
         })
+        if parse_error:
+            out["parse_error"] = True
     print(json.dumps(out))
     return 0
 

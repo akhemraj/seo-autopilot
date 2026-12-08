@@ -57,3 +57,35 @@ HTML
   rc=0; "$PYTHON" -I "$EXTRACT_PY" "$d/missing" "https://demo.com/" "$d/h.txt" 200 0 >/dev/null 2>&1 || rc=$?
   assert_eq "$rc" "2" "unreadable body exits 2"
 )
+
+# bad href does not truncate extraction
+( d="$(mktemp -d)"; : > "$d/h.txt"
+  printf '<html><body><a href="http://[bad">x</a><h1>Still here</h1><p>a b c</p></body></html>' > "$d/p.html"
+  out="$("$PYTHON" -I "$EXTRACT_PY" "$d/p.html" "https://demo.com/" "$d/h.txt" 200 0)"
+  assert_eq "$(echo "$out" | jq -r '.h1[0]')" "Still here" "bad href: h1 still extracted"
+  assert_eq "$(echo "$out" | jq -r '.word_count')" "6" "bad href: word_count still populated"
+)
+
+# deeply nested JSON-LD counted invalid, no crash
+( d="$(mktemp -d)"; : > "$d/h.txt"
+  { printf '<html><body><script type="application/ld+json">'; head -c 200000 /dev/zero | tr '\0' '['; printf '</script><h1>ok</h1></body></html>'; } > "$d/p.html"
+  rc=0; out="$("$PYTHON" -I "$EXTRACT_PY" "$d/p.html" "https://demo.com/" "$d/h.txt" 200 0 2>/dev/null)" || rc=$?
+  assert_eq "$rc" "0" "nested jsonld: exit 0"
+  assert_eq "$(echo "$out" | jq -r '.jsonld_invalid')" "1" "nested jsonld: counted invalid"
+)
+
+# non-UTF-8 bytes
+( d="$(mktemp -d)"; : > "$d/h.txt"
+  printf '<html><head><title>Caf\xe9 x</title></head><body>\xff\xfe</body></html>' > "$d/p.html"
+  rc=0; out="$("$PYTHON" -I "$EXTRACT_PY" "$d/p.html" "https://demo.com/" "$d/h.txt" 200 0)" || rc=$?
+  assert_eq "$rc" "0" "non-utf8: exit 0"
+  assert_contains "$(echo "$out" | jq -r '.title')" "x" "non-utf8: title extracted"
+)
+
+# long title is clipped but title_len is full
+( d="$(mktemp -d)"; : > "$d/h.txt"
+  { printf '<html><head><title>'; head -c 10000 /dev/zero | tr '\0' 'a'; printf '</title></head></html>'; } > "$d/p.html"
+  out="$("$PYTHON" -I "$EXTRACT_PY" "$d/p.html" "https://demo.com/" "$d/h.txt" 200 0)"
+  assert_eq "$(echo "$out" | jq -r '.title_len')" "10000" "long title: full title_len"
+  assert_eq "$(echo "$out" | jq -r '.title|length')" "300" "long title: value clipped to TEXT_MAX"
+)
