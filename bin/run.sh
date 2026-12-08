@@ -15,6 +15,7 @@ source "$SEO_AUTOPILOT_HOME/lib/git_ops.sh"
 source "$SEO_AUTOPILOT_HOME/lib/pr.sh"
 source "$SEO_AUTOPILOT_HOME/lib/workspace.sh"
 source "$SEO_AUTOPILOT_HOME/lib/security.sh"
+source "$SEO_AUTOPILOT_HOME/lib/visibility.sh"
 source "$SEO_AUTOPILOT_HOME/lib/agents.sh"
 
 SLUG="${1:?usage: run.sh <site-slug> [--dry-run]}"
