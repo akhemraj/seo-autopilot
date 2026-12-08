@@ -471,7 +471,7 @@ pn_env() {
   CLAUDE="$MOCK_BIN/claude"
   make_mock claude '
 n=""; prev=""; for a in "$@"; do [[ "$prev" == --name ]] && n="$a"; prev="$a"; done
-touch "'"$MOCK_LOG"'/prompt-$n"
+touch "'"$MOCK_LOG"'/prompt-$n"; echo "$n $PWD" >> "'"$MOCK_LOG"'/pwd.log"
 if [[ -n "${PANEL_FAIL:-}" && "$n" == "seo-panel-$PANEL_FAIL" ]]; then exit 1; fi
 echo "{\"structured_output\":{\"answer_summary\":\"Try Foo then Bar\",\"brands_in_order\":[\"Foo\",\"Bar\"],\"cited_urls\":[\"https://www.A.com/x?y\",\"junk\",\"http://B.org/\",\"https://www.a.com/z\"]}}"'
   export AGENT_OUTPUTS AGENT_WORKSPACE AGENT_RUN_DIR SEO_AUTOPILOT_HOME SLUG DOMAIN SLEEP BRAND_NAMES PANEL_MAX_PROMPTS NOTES \
@@ -504,6 +504,10 @@ echo "{\"structured_output\":{\"answer_summary\":\"Try Foo then Bar\",\"brands_i
   _invoke_agent plan "" "$AGENT_OUTPUTS/plan-out.json" >/dev/null 2>&1 || true
   a="$(mock_calls claude)"
   assert_contains "$a" "--disallowedTools Bash,Skill,WebFetch,WebSearch,NotebookEdit" "other roles still disallow WebSearch"
+  pc="$AGENT_RUN_DIR/panel-cwd"; ws="$AGENT_WORKSPACE"
+  assert_eq "$(grep '^seo-panel-1 ' "$MOCK_LOG/pwd.log" | cut -d' ' -f2-)" "$pc" "panel runs in empty panel-cwd"
+  assert_eq "$(ls -A "$AGENT_RUN_DIR/panel-cwd" | wc -l | tr -d ' ')" "0" "panel-cwd stays empty"
+  assert_eq "$(grep '^seo-plan' "$MOCK_LOG/pwd.log" | cut -d' ' -f2-)" "$ws" "other roles still run in workspace"
   assert_not_contains "$a" "--allowedTools" "other roles gain no allowedTools"
 )
 ( pn_env

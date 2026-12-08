@@ -295,10 +295,18 @@ _invoke_agent() {
     [[ "$role" == "panel" ]] && args+=(--allowedTools WebSearch)
   fi
 
+  # The panel has no file tools; run it from an empty directory so no repo
+  # CLAUDE.md/AGENTS.md (which may name the brand) can ever load.
+  local cwd="$AGENT_WORKSPACE"
+  if [[ "$role" == "panel" ]]; then
+    cwd="$AGENT_RUN_DIR/panel-cwd"
+    [[ -d "$cwd" ]] || mkdir -m 700 "$cwd" || return 1
+  fi
+
   for (( attempt=1; attempt<=max_attempts; attempt++ )); do
     rc=0
     (
-      cd "$AGENT_WORKSPACE"
+      cd "$cwd"
       env -u GH_TOKEN -u SLACK_WEBHOOK_URL -u PAGESPEED_API_KEY -u GSC_SERVICE_ACCOUNT_FILE \
         CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 \
         "$CLAUDE" "${args[@]}" < "$prompt" > "$raw"
