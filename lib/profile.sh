@@ -126,6 +126,10 @@ load_profile() {
     echo "profile '$slug': CRAWL_MAX_PAGES and PANEL_MAX_PROMPTS must be non-negative integers" >&2
     return 1
   }
+  [[ -z "$GSC_SERVICE_ACCOUNT_FILE" || "$GSC_SERVICE_ACCOUNT_FILE" == /* ]] || {
+    echo "profile '$slug': GSC_SERVICE_ACCOUNT_FILE must be an absolute path" >&2
+    return 1
+  }
   [[ "$BUILD_ISOLATION" == "docker" ]] || {
     echo "profile '$slug': BUILD_ISOLATION must be docker" >&2
     return 1
