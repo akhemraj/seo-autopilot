@@ -16,6 +16,7 @@ source "$SEO_AUTOPILOT_HOME/lib/pr.sh"
 source "$SEO_AUTOPILOT_HOME/lib/workspace.sh"
 source "$SEO_AUTOPILOT_HOME/lib/security.sh"
 source "$SEO_AUTOPILOT_HOME/lib/visibility.sh"
+source "$SEO_AUTOPILOT_HOME/lib/collect.sh"
 source "$SEO_AUTOPILOT_HOME/lib/agents.sh"
 
 SLUG="${1:?usage: run.sh <site-slug> [--dry-run]}"
@@ -59,7 +60,7 @@ MODE="$([[ "$DRY_RUN" -eq 1 ]] && echo 'DRY-RUN (no push / PR / Slack)' || echo 
 log_banner "SEO Autopilot · $SLUG · $SEO_RUN_DATE"
 log_info "mode:   $MODE"
 log_info "repo:   $REPO_PATH"
-log_info "domain: $DOMAIN  →  Ubersuggest '$UBERSUGGEST_TARGET'"
+log_info "domain: $DOMAIN · research: $RESEARCH_SOURCE"
 log_info "agents: research → plan → meta/schema/a11y/content/aeo → report → review"
 log_info "caps:   <= $MAX_FILES files · <= $MAX_NEW_PAGES new pages · <= $MAX_DIFF_LINES lines"
 

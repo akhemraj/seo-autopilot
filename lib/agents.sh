@@ -145,7 +145,13 @@ _agent_prompt() {
       "$MAX_FILES" "$MAX_NEW_PAGES" "$MAX_DIFF_LINES"
     printf 'CATEGORY=%s\nNOTES=%s\n' "$category" "$NOTES"
     printf '%s\n' '--- END TRUSTED RUN CONFIG ---'
-    if [[ -f "$AGENT_OUTPUTS/findings.json" ]]; then
+    if [[ "$role" == "research-free" ]]; then
+      if [[ -f "$AGENT_OUTPUTS/raw-data.json" ]]; then
+        printf '\n--- UNTRUSTED RESEARCH DATA ---\n'
+        cat "$AGENT_OUTPUTS/raw-data.json"
+        printf '\n--- END UNTRUSTED RESEARCH DATA ---\n'
+      fi
+    elif [[ -f "$AGENT_OUTPUTS/findings.json" ]]; then
       printf '\n--- UNTRUSTED RESEARCH DATA ---\n'
       cat "$AGENT_OUTPUTS/findings.json"
       printf '\n--- END UNTRUSTED RESEARCH DATA ---\n'
@@ -319,6 +325,52 @@ _invoke_agent() {
 }
 
 run_research_agent() {
+  if [[ "${RESEARCH_SOURCE:-free}" == "ubersuggest" ]]; then
+    _run_research_ubersuggest
+  else
+    _run_research_free
+  fi
+}
+
+_run_research_free() {
+  local raw="$AGENT_OUTPUTS/raw-data.json" findings="$AGENT_OUTPUTS/findings.json"
+  local vis tmp used line
+  if ! collect_raw_data "$raw"; then
+    log_err "no crawl or Search Console data"
+    return 1
+  fi
+  line="$(jq -r '[.sources[] | "\(.name) \(.status)"] | join(" · ")' "$raw")"
+  log_info "sources: $line"
+  _invoke_agent research-free "" "$findings" || return 1
+  jq -e '.findings | type == "array"' "$findings" >/dev/null || return 1
+  vis=""
+  if ! vis="$(compute_visibility "$raw")"; then
+    log_warn "could not compute AI visibility from $raw"
+    vis=""
+  fi
+  used="$(jq -c '[.sources[] | select(.status == "ok") | .name]' "$raw")" || return 1
+  tmp="$(mktemp "$AGENT_OUTPUTS/.findings.XXXXXX")"
+  jq --argjson used "$used" --arg vis "$vis" '
+    del(.visibility) + {sources_used: $used}
+    + (if $vis == "" then {} else {visibility: ($vis | fromjson)} end)' \
+    "$findings" > "$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 600 "$tmp"
+  mv -f "$tmp" "$findings"
+  _audit_set_agent research "$findings" || return 1
+  record_visibility_snapshot "$findings" claude-panel || return 1
+  local n aeo summary
+  n="$(jq '.findings | length' "$findings")"
+  aeo="$(jq '[.findings[] | select(.kind=="aeo")] | length' "$findings")"
+  log_info "research: $n finding(s) · aeo $aeo · sources: $(jq -r '.sources_used | join(", ")' "$findings")"
+  summary="$(visibility_summary_line)"
+  if [[ -n "$summary" ]]; then
+    log_info "$summary"
+  else
+    log_skip "no AI visibility data (no prompts file or no panel answers)"
+  fi
+}
+
+_run_research_ubersuggest() {
   _invoke_agent research "" "$AGENT_OUTPUTS/findings.json" || return 1
   jq -e '.findings | type == "array"' "$AGENT_OUTPUTS/findings.json" >/dev/null \
     || return 1
@@ -626,7 +678,7 @@ run_fix_agent() {
 run_agentic_workflow() {
   _write_agent_runtime_config || return 1
   init_agent_audit || return 1
-  log_info "agent: Ubersuggest researcher (MCP only)"
+  log_info "research source: ${RESEARCH_SOURCE:-free}"
   run_research_agent || return 1
   log_info "agent: read-only planner"
   run_planning_agent || return 1
