@@ -43,14 +43,23 @@ JSON
   {
     echo '{"run_date":"a","source":"ubersuggest","visibility_pct":10,"avg_rank":2,"mentions":1}'
     echo '{"run_date":"b","source":"ubersuggest","visibility_pct":12,"avg_rank":2,"mentions":1}'
-    echo '{"run_date":"c","source":"claude-panel","visibility_pct":50,"avg_rank":2,"mentions":2}'
+    echo '{"run_date":"2026-12-08","source":"claude-panel","visibility_pct":50,"avg_rank":2,"mentions":2}'
   } > "$log"
-  assert_contains "$(visibility_summary_line)" "(first snapshot)" "trend ignores other sources"
+  assert_contains "$(visibility_summary_line claude-panel)" "(first snapshot)" "trend ignores other sources"
+  assert_eq "$(visibility_summary_line ubersuggest)" "" "stale same-source snapshot => empty"
+  RESEARCH_SOURCE=ubersuggest
+  assert_eq "$(visibility_summary_line)" "" "free run w/o snapshot after ubersuggest history => empty (default source)"
+  RESEARCH_SOURCE=free
+  assert_eq "$(visibility_summary_line)" "$(visibility_summary_line claude-panel)" "default source is claude-panel for free"
+  echo '{"run_date":"2026-12-01","source":"claude-panel","visibility_pct":40,"avg_rank":2,"mentions":2}' > "$log.tmp"; cat "$log" >> "$log.tmp"; mv "$log.tmp" "$log"
+  assert_contains "$(visibility_summary_line)" "▲ 10 pts" "this-run snapshot shows delta vs previous same source"
+  echo '{"run_date":"2026-12-01","source":"ubersuggest","visibility_pct":9,"avg_rank":2,"mentions":1}' > "$log"
+  assert_eq "$(visibility_summary_line)" "" "ubersuggest history + free run => empty"
   {
     echo '{"run_date":"a","visibility_pct":10,"avg_rank":2,"mentions":1}'
-    echo '{"run_date":"b","source":"ubersuggest","visibility_pct":12,"avg_rank":2,"mentions":1}'
+    echo '{"run_date":"2026-12-08","source":"ubersuggest","visibility_pct":12,"avg_rank":2,"mentions":1}'
   } > "$log"
-  assert_contains "$(visibility_summary_line)" "▲ 2 pts" "legacy lines count as ubersuggest"
+  assert_contains "$(visibility_summary_line ubersuggest)" "▲ 2 pts" "legacy lines count as ubersuggest"
   assert_eq "$(visibility_history_for_report ubersuggest | wc -l | tr -d ' ')" "2" "history for ubersuggest includes legacy"
   assert_eq "$(visibility_history_for_report claude-panel | wc -l | tr -d ' ')" "0" "history for other source empty"
   echo '{"visibility_pct":5,"mentions":1,"avg_rank":null}' > "$SEO_AUTOPILOT_HOME/f.json"

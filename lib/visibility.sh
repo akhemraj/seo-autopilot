@@ -21,12 +21,21 @@ record_visibility_snapshot() {
 }
 
 # One-line trend, e.g. "AI visibility: 3.3% (▲ 0.5 pts) · rank 4 · 7 mentions".
-# Prints nothing when no snapshot exists.
+# visibility_summary_line [source]: source defaults to ubersuggest when
+# RESEARCH_SOURCE=ubersuggest, else claude-panel. Only that source's lines count
+# (a line without "source" is ubersuggest). Prints nothing unless the newest
+# such line is from this run ($SEO_RUN_DATE), so a stale snapshot is never
+# re-announced as this week's.
 visibility_summary_line() {
-  local log; log="$(_visibility_log)"
+  local src="${1:-}" log
+  if [[ -z "$src" ]]; then
+    if [[ "${RESEARCH_SOURCE:-free}" == "ubersuggest" ]]; then src=ubersuggest; else src=claude-panel; fi
+  fi
+  log="$(_visibility_log)"
   [[ -s "$log" ]] || return 0
-  jq -s -r '
-    map(.source //= "ubersuggest") | .[-1].source as $s | map(select(.source == $s)) |
+  jq -s -r --arg s "$src" --arg d "${SEO_RUN_DATE:-}" '
+    map(select((.source // "ubersuggest") == $s)) |
+    if length == 0 or .[-1].run_date != $d then empty else
     .[-1] as $c |
     (if length > 1 then .[-2] else null end) as $p |
     ($c.visibility_pct // 0) as $v |
@@ -36,7 +45,7 @@ visibility_summary_line() {
      elif $d >= 0 then "(▲ \($d * 10 | round / 10) pts)"
      else "(▼ \(-$d * 10 | round / 10) pts)" end) +
     " · rank " + (if $c.avg_rank == null then "—" else ($c.avg_rank | tostring) end) +
-    " · \($c.mentions // 0) mentions"
+    " · \($c.mentions // 0) mentions" end
   ' "$log" 2>/dev/null || true
 }
 

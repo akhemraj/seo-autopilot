@@ -25,9 +25,19 @@ EOF
   assert_eq "$BUILD_CMD" "yarn build" "defaults BUILD_CMD"
   assert_eq "$DEPENDENCY_CMD" "auto" "defaults DEPENDENCY_CMD to auto"
   assert_eq "$RESEARCH_SOURCE" "free" "defaults RESEARCH_SOURCE to free"
-  assert_eq "$BRAND_NAMES" "demo.com" "defaults BRAND_NAMES to DOMAIN"
+  assert_eq "$BRAND_NAMES" "demo.com|demo" "defaults BRAND_NAMES to DOMAIN|label"
+  assert_eq "$BRAND_NAMES_DEFAULTED" "1" "flags defaulted BRAND_NAMES"
   assert_eq "$CRAWL_MAX_PAGES" "50" "defaults CRAWL_MAX_PAGES"
   assert_eq "$PANEL_MAX_PROMPTS" "30" "defaults PANEL_MAX_PROMPTS"
+)
+
+# explicit BRAND_NAMES is kept and not flagged as defaulted
+( setup_profile_home
+  echo 'BRAND_NAMES="EduSageAI|edusageai.com"' >> "$SEO_AUTOPILOT_HOME/sites/demo.conf"
+  source "$PROFILE_SH"
+  load_profile demo
+  assert_eq "$BRAND_NAMES" "EduSageAI|edusageai.com" "explicit BRAND_NAMES kept"
+  assert_eq "$BRAND_NAMES_DEFAULTED" "0" "explicit BRAND_NAMES not flagged"
 )
 
 # UBERSUGGEST_TARGET optional in free mode, required in ubersuggest mode

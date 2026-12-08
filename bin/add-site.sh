@@ -30,7 +30,7 @@ case "$RESEARCH_SOURCE" in
   free|ubersuggest) ;;
   *) echo "research source must be 'free' or 'ubersuggest'" >&2; exit 2 ;;
 esac
-BRAND_NAMES="$(ask AS_BRAND_NAMES "Brand names, | separated (prompts naming them are dropped)" "$DOMAIN")"
+BRAND_NAMES="$(ask AS_BRAND_NAMES "Brand names, | separated (prompts naming them are dropped)" "$DOMAIN|${DOMAIN%%.*}")"
 GSC_PROPERTY="$(ask AS_GSC_PROPERTY "Search Console property (sc-domain:example.com or https://www.example.com/)" "sc-domain:$DOMAIN")"
 UBERSUGGEST_TARGET=""
 if [[ "$RESEARCH_SOURCE" == "ubersuggest" ]]; then

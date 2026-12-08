@@ -148,7 +148,7 @@ new_site_env() { # sets SEO_AUTOPILOT_HOME, LAUNCH_AGENTS_DIR, repo
     bash "$ADD" demo --no-schedule </dev/null >/dev/null 2>&1
   conf="$(cat "$SEO_AUTOPILOT_HOME/sites/demo.conf")"
   assert_contains "$conf" 'RESEARCH_SOURCE="free"' "default research source is free"
-  assert_contains "$conf" 'BRAND_NAMES="demo.com"' "brand names default to the domain"
+  assert_contains "$conf" 'BRAND_NAMES="demo.com|demo"' "brand names default to the domain and its label"
   assert_contains "$conf" 'GSC_PROPERTY="sc-domain:demo.com"' "GSC property defaults to the domain property"
   assert_not_contains "$conf" 'UBERSUGGEST_TARGET' "free source writes no Ubersuggest target"
   assert_not_contains "$conf" '__' "no placeholder remains"
