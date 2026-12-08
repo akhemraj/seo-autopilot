@@ -3,8 +3,8 @@
 *A plain-language walkthrough of the multi-agent design behind SEO Autopilot — what each
 agent is allowed to do, what it hands to the next one, and where code overrules the model.*
 
-Seven narrow roles, each holding a different key. The one that talks to the internet cannot
-open a file. The ones that edit files cannot reach the internet. Nothing ships until code —
+Seven narrow roles, each holding a different key. The ones that talk to the internet
+have no key to your files. The ones that edit files cannot reach the internet. Nothing ships until code —
 not an agent — says so.
 
 ---
@@ -28,7 +28,7 @@ flowchart TB
     end
     subgraph SEP["✅ Separated relay"]
         direction TB
-        D2(["outside data — untrusted"]) --> A2["researcher<br/>network only, no files"]
+        D2(["outside data — untrusted"]) --> A2["collectors (code, network)<br/>→ researcher, no tools"]
         A2 -->|"findings.json only"| A3["planner<br/>reads files, cannot write"]
         A3 -->|"plan.json only"| A4["specialists<br/>write, no network"]
     end
@@ -50,10 +50,13 @@ conversation the others had.
 
 ```mermaid
 flowchart TD
-    U(["Ubersuggest<br/>untrusted"]) --> R
+    U(["site · Search Console · PageSpeed<br/>untrusted"]) --> C0["0 · Collectors<br/>plain code, network"]
+    Q(["one question at a time<br/>untrusted web"]) --> PA["Panel agent<br/>WebSearch only, sees one question"]
+    PA --> C0
+    C0 -->|"raw-data.json, trimmed"| R
     W(["tracked source copy<br/>no .git · no secrets"]) -.->|"read"| P
 
-    R["1 · Researcher<br/>Ubersuggest tools only — no file access"]
+    R["1 · Researcher<br/>no tools at all"]
     P["2 · Planner<br/>reads the source, may not edit anything"]
     S["3 · Five specialists, in turn<br/>meta · schema · a11y · content · aeo<br/>each edits only its own listed paths"]
     T["4 · Report writer<br/>may write exactly one file"]
@@ -85,11 +88,15 @@ grounds opens a draft PR labelled `needs-review` with the findings on top, so th
 reaches a human rather than being discarded. Only a surviving `critical` finding (security
 or integrity) ends the run with no PR. A candidate is never reviewed twice unchanged.
 
-1. The **researcher** queries Ubersuggest and returns at most thirty findings. Alongside the
-   classical audit it reads the project's AI Search Visibility data — which tracked prompts
-   ChatGPT and Gemini answer without naming the brand, and which competitors they name —
-   and turns each absent prompt into an `aeo` finding with the page format that would
-   answer it. It has no filesystem tools, so nothing it reads can touch your code.
+1. Plain-code **collectors** (not an agent) crawl the site, read Search Console, and run
+   PageSpeed; a **panel agent**, allowed only `WebSearch` and run from an empty directory,
+   answers each customer question while seeing nothing but that question. Code computes
+   visibility, average rank, mentions and competitors from its answers. The **researcher**
+   then receives a trimmed copy of the collected data and returns at most thirty findings,
+   turning each prompt where the brand is absent into an `aeo` finding with the page format
+   that would answer it. It has no tools at all, so nothing it reads can touch your code or
+   reach the network. (Ubersuggest remains selectable via `RESEARCH_SOURCE`; the researcher
+   then queries its MCP tools instead.)
 2. The **planner** reads your actual source and turns supported findings into tasks. Its
    `paths` array is an authorisation boundary: if it cannot list every file a change would
    touch, it must defer the finding instead. Findings that need facts the repository does
@@ -124,9 +131,10 @@ or integrity) ends the run with no PR. A candidate is never reviewed twice uncha
 This table is the whole security argument. Read across a row and you can see exactly how
 much damage that role could do at its worst.
 
-| Role | Ubersuggest | Read files | Write files | Shell · git · web | Hands over |
+| Role | Data tools | Read files | Write files | Shell · git · web | Hands over |
 | --- | :---: | :---: | :---: | :---: | --- |
-| **researcher** | ● | ○ | ○ | ○ | findings, capped at 30, plus the AI-visibility snapshot |
+| **panel agent** | ○ | ○ | ○ | ● *WebSearch only* | one answer to one question |
+| **researcher** | ○ *(Ubersuggest, if selected)* | ○ | ○ | ○ | findings, capped at 30; visibility numbers come from code |
 | **planner** | ○ | ● | ○ | ○ | tasks + the exact paths each may touch |
 | **5 specialists** | ○ | ● | ● *planned paths* | ○ | changed / skipped / blocked, per category |
 | **report writer** | ○ | ● | ● *one file* | ○ | this week's Markdown report |

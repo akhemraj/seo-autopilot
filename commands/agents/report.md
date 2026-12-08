@@ -25,7 +25,8 @@ The report must contain these sections, in order:
    competitor brands, and the change since the previous snapshot. List the
    tracked prompts where the brand is still absent (from `kind: "aeo"`
    findings) and which change this run targets each one. If no history exists,
-   say that no Ubersuggest brand is configured for the target.
+   say that no AI-visibility panel is configured for this site (no prompts
+   file) or, for Ubersuggest, no brand is configured.
 4. **Safe technical fixes** — implemented changes by category.
 5. **Content proposals** — content and aeo work implemented, with the page and
    the prompt or intent it answers.
@@ -46,7 +47,10 @@ The report must contain these sections, in order:
    facts a human must supply, claims outside its allowlist), each with its
    reason; mark `human_task` items clearly and fold the human ones into the
    off-site queue above as well.
-8. **Data provenance** — which Ubersuggest tools supplied the evidence.
+8. **Data provenance** — the data sources that supplied the evidence:
+   `sources_used` (free mode) or the Ubersuggest tools in `tools_used`. Note
+   that panel visibility is measured on Claude only, asked once per prompt per
+   week, so single-week changes are noisy.
 
 Return JSON only after writing:
 

@@ -128,3 +128,70 @@ exec "'"$real_git"'" "$@"'
   fi
   assert_eq "$(cat "$occupied/user-file")" "" "existing directory contents are preserved"
 )
+
+new_site_env() { # sets SEO_AUTOPILOT_HOME, LAUNCH_AGENTS_DIR, repo
+  setup_mocks
+  SEO_AUTOPILOT_HOME="$(mktemp -d)"; export SEO_AUTOPILOT_HOME
+  mkdir -p "$SEO_AUTOPILOT_HOME/sites" "$SEO_AUTOPILOT_HOME/logs" "$SEO_AUTOPILOT_HOME/bin" "$SEO_AUTOPILOT_HOME/lib"
+  cp -R "$HOME_DIR/templates" "$SEO_AUTOPILOT_HOME/templates"
+  cp "$HOME_DIR/lib/remote.sh" "$SEO_AUTOPILOT_HOME/lib/remote.sh"
+  touch "$SEO_AUTOPILOT_HOME/bin/run.sh"
+  LAUNCH_AGENTS_DIR="$(mktemp -d)"; export LAUNCH_AGENTS_DIR
+  make_mock launchctl 'exit 0'
+  repo="$(mktemp -d)"; ( cd "$repo" && git init -q && git remote add origin https://github.com/acme/demo.git )
+}
+
+( # Free research is the default: no Ubersuggest prompt, quoted new keys, prompts file
+  new_site_env
+  AS_DOMAIN="demo.com" AS_REPO_PATH="$repo" AS_SCHEDULE_HOUR=12 AS_SCHEDULE_WEEKDAY=1 \
+  AS_EXCLUDE_GLOBS="x/**" AS_MAX_FILES=12 AS_NOTES="" \
+    bash "$ADD" demo --no-schedule </dev/null >/dev/null 2>&1
+  conf="$(cat "$SEO_AUTOPILOT_HOME/sites/demo.conf")"
+  assert_contains "$conf" 'RESEARCH_SOURCE="free"' "default research source is free"
+  assert_contains "$conf" 'BRAND_NAMES="demo.com"' "brand names default to the domain"
+  assert_contains "$conf" 'GSC_PROPERTY="sc-domain:demo.com"' "GSC property defaults to the domain property"
+  assert_not_contains "$conf" 'UBERSUGGEST_TARGET' "free source writes no Ubersuggest target"
+  assert_not_contains "$conf" '__' "no placeholder remains"
+  p="$SEO_AUTOPILOT_HOME/sites/demo.prompts"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if [[ -f "$p" ]] && [[ -z "$(grep -v '^#' "$p" | grep -v '^[[:space:]]*$' || true)" ]]; then
+    pass "prompts file created with comments only"
+  else fail "prompts file missing or has live questions"; fi
+  echo "my real question?" > "$p"
+  AS_DOMAIN="demo.com" AS_REPO_PATH="$repo" AS_SCHEDULE_HOUR=12 AS_SCHEDULE_WEEKDAY=1 \
+  AS_EXCLUDE_GLOBS="x/**" AS_MAX_FILES=12 AS_NOTES="" \
+    bash "$ADD" demo --no-schedule </dev/null >/dev/null 2>&1
+  assert_eq "$(cat "$p")" "my real question?" "existing prompts file is not overwritten"
+)
+
+( # Explicit new values, quoted and escaped
+  new_site_env
+  AS_DOMAIN="demo.com" AS_REPO_PATH="$repo" AS_SCHEDULE_HOUR=12 AS_SCHEDULE_WEEKDAY=1 \
+  AS_EXCLUDE_GLOBS="x/**" AS_MAX_FILES=12 AS_NOTES="" \
+  AS_RESEARCH_SOURCE=free AS_BRAND_NAMES='Demo|Demo Co "x"' AS_GSC_PROPERTY='https://www.demo.com/' \
+    bash "$ADD" demo --no-schedule </dev/null >/dev/null 2>&1
+  conf="$SEO_AUTOPILOT_HOME/sites/demo.conf"
+  assert_contains "$(cat "$conf")" 'GSC_PROPERTY="https://www.demo.com/"' "GSC property substituted"
+  assert_eq "$(bash -c "source '$conf'; printf '%s' \"\$BRAND_NAMES\"")" 'Demo|Demo Co "x"' "brand names round-trip through the conf"
+)
+
+( # Ubersuggest source asks for the target
+  new_site_env
+  AS_DOMAIN="demo.com" AS_REPO_PATH="$repo" AS_SCHEDULE_HOUR=12 AS_SCHEDULE_WEEKDAY=1 \
+  AS_EXCLUDE_GLOBS="x/**" AS_MAX_FILES=12 AS_NOTES="" \
+  AS_RESEARCH_SOURCE=ubersuggest AS_UBERSUGGEST_TARGET=target.demo.com \
+    bash "$ADD" demo --no-schedule </dev/null >/dev/null 2>&1
+  conf="$(cat "$SEO_AUTOPILOT_HOME/sites/demo.conf")"
+  assert_contains "$conf" 'RESEARCH_SOURCE="ubersuggest"' "ubersuggest source recorded"
+  assert_contains "$conf" 'UBERSUGGEST_TARGET="target.demo.com"' "ubersuggest target recorded"
+)
+
+( # Invalid source rejected
+  new_site_env
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if AS_DOMAIN="demo.com" AS_REPO_PATH="$repo" AS_SCHEDULE_HOUR=12 AS_SCHEDULE_WEEKDAY=1 \
+    AS_EXCLUDE_GLOBS="x/**" AS_MAX_FILES=12 AS_NOTES="" AS_RESEARCH_SOURCE=bogus \
+      bash "$ADD" demo --no-schedule </dev/null >/dev/null 2>&1; then
+    fail "invalid research source accepted"
+  else pass "invalid research source rejected"; fi
+)
