@@ -504,9 +504,9 @@ elif [[ "$args" == *"seo-fix"* ]]; then echo '"'"'{"changed":[]}'"'"'; fi'
 ( setup_site
   SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo >/dev/null 2>&1
   if [[ -f "$MOCK_LOG/agent-secret-leak" ]]; then
-    fail "GH_TOKEN/SLACK_WEBHOOK_URL leaked into an agent environment"
+    fail "publishing and data-source secrets (GH_TOKEN, SLACK_WEBHOOK_URL, PAGESPEED_API_KEY, GSC_SERVICE_ACCOUNT_FILE) leaked into an agent environment"
   else
-    pass "GH_TOKEN/SLACK_WEBHOOK_URL stripped from claude's env"
+    pass "publishing and data-source secrets (GH_TOKEN, SLACK_WEBHOOK_URL, PAGESPEED_API_KEY, GSC_SERVICE_ACCOUNT_FILE) stripped from claude's env"
   fi
   TESTS_RUN=$((TESTS_RUN + 1))
 )

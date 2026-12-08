@@ -38,8 +38,8 @@ EOF
   if load_profile demo 2>/dev/null; then pass "UBERSUGGEST_TARGET optional in free mode"
   else fail "UBERSUGGEST_TARGET optional in free mode"; fi
   echo 'RESEARCH_SOURCE="ubersuggest"' >> "$SEO_AUTOPILOT_HOME/sites/demo.conf"
-  err="$(load_profile demo 2>&1)" && fail "ubersuggest mode without target should fail"
   TESTS_RUN=$((TESTS_RUN + 1))
+  err="$(load_profile demo 2>&1)" && fail "ubersuggest mode without target should fail"
   assert_contains "$err" "missing required: UBERSUGGEST_TARGET" "UBERSUGGEST_TARGET required in ubersuggest mode"
 )
 
@@ -62,8 +62,8 @@ EOF
   printf 'GSC_SERVICE_ACCOUNT_FILE="keys/sa.json"\n' > "$SEO_AUTOPILOT_HOME/sites/demo.secrets"
   chmod 600 "$SEO_AUTOPILOT_HOME/sites/demo.secrets"
   source "$PROFILE_SH"
-  err="$(load_profile demo 2>&1)" && fail "relative GSC_SERVICE_ACCOUNT_FILE accepted"
   TESTS_RUN=$((TESTS_RUN + 1))
+  err="$(load_profile demo 2>&1)" && fail "relative GSC_SERVICE_ACCOUNT_FILE accepted"
   assert_contains "$err" "must be an absolute path" "rejects relative GSC_SERVICE_ACCOUNT_FILE"
   printf 'GSC_SERVICE_ACCOUNT_FILE="/keys/sa.json"\n' > "$SEO_AUTOPILOT_HOME/sites/demo.secrets"
   TESTS_RUN=$((TESTS_RUN + 1))
