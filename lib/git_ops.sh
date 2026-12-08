@@ -27,21 +27,48 @@ _guard_err() {
   if declare -F log_err >/dev/null 2>&1; then log_err "$*"; else printf '%s\n' "$*" >&2; fi
 }
 
+_guard_warn() {
+  if declare -F log_warn >/dev/null 2>&1; then log_warn "$*"; else printf '%s\n' "$*" >&2; fi
+}
+
 _run_report_path() { printf '%s' "tasks/seo/reports/$SEO_RUN_DATE.md"; }
+
+# A scheduled run that was missed during sleep fires on wake, often before the
+# network is back; a single un-retried fetch then kills the whole week's run
+# before any agent starts. Bound each attempt (libcurl aborts a transfer that
+# stays under 1 KB/s for FETCH_LOW_SPEED_TIME seconds, instead of waiting out
+# the OS receive timeout) and retry a few times with a growing pause.
+fetch_origin_with_retry() {
+  local max="${FETCH_ATTEMPTS:-3}" low_speed_time="${FETCH_LOW_SPEED_TIME:-60}" attempt
+  for (( attempt=1; attempt<=max; attempt++ )); do
+    if $GIT -c http.lowSpeedLimit=1000 -c "http.lowSpeedTime=$low_speed_time" fetch --quiet; then
+      return 0
+    fi
+    if [[ "$attempt" -lt "$max" ]]; then
+      _guard_warn "fetch from origin failed (network not ready?) — retrying ($attempt/$max)"
+      "${SLEEP:-sleep}" "$(( attempt * 15 ))"
+    fi
+  done
+  _guard_err "could not reach origin after $max fetch attempts — aborting before any agent runs"
+  return 1
+}
 
 preflight_repo() {
   _in_repo
   if [[ -n "$($GIT status --porcelain)" ]]; then
     _guard_err "working tree not clean in $REPO_PATH — aborting"; return 1
   fi
-  $GIT fetch --quiet
-  $GIT checkout --quiet "$BASE_BRANCH"
-  # Only pull if the branch actually tracks an upstream (fresh/test repos with
-  # a remote but no push yet — e.g. `git init && git remote add` — have none;
-  # a normal `git clone` always does). Fail-closed otherwise: a tracked branch
-  # still must fast-forward cleanly.
+  # Explicit returns: callers may invoke this inside `if`, where set -e is off.
+  fetch_origin_with_retry || return 1
+  $GIT checkout --quiet "$BASE_BRANCH" || return 1
+  # Only fast-forward if the branch actually tracks an upstream (fresh/test
+  # repos with a remote but no push yet — e.g. `git init && git remote add` —
+  # have none; a normal `git clone` always does). The fetch above already
+  # brought the upstream in, so merge it directly rather than `pull`, which
+  # would be a second, un-retried network round-trip. Fail-closed: a tracked
+  # branch still must fast-forward cleanly.
   if $GIT rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
-    $GIT pull --ff-only --quiet
+    $GIT merge --ff-only --quiet '@{u}' || return 1
   fi
 }
 
@@ -162,6 +189,13 @@ _added_lines() { # file -> lines added to it since BASE_BRANCH, without the '+'
 _removed_lines() { # file -> lines removed from it since BASE_BRANCH, without the '-'
   $GIT diff "${BASE_BRANCH}...HEAD" -- "$1" | grep '^-' | grep -v '^---' | cut -c2- || true
 }
+# stdin -> the same lines with comments removed: whole-line comments (//, /*,
+# *, #, <!--, {/*) are dropped and a trailing " // ..." is cut off. A comment
+# that merely talks about noindex is not a directive; the directive itself
+# never lives inside a comment, so nothing real is lost.
+_code_lines() {
+  sed -E -e '/^[[:space:]]*(\/\/|\/\*|\*|#|<!--|\{\/\*)/d' -e 's#[[:space:]]//.*$##'
+}
 _DATE_LINE_RE='(dateModified|lastmod|lastModified|last[_ -]?reviewed|last[_ -]?updated|updated|modified)[^0-9]{0,40}[0-9]{4}-[0-9]{2}-[0-9]{2}'
 
 # Answer-engine eligibility guard. Answer engines are retrieval over search
@@ -190,7 +224,7 @@ aeo_guard() {
       fi
       continue
     fi
-    if printf '%s\n' "$added" | grep -Eiq \
+    if printf '%s\n' "$added" | _code_lines | grep -Eiq \
       "noindex|nosnippet|max-snippet[[:space:]]*[:=][[:space:]]*['\"]?0"; then
       snippet_offend+=("$f")
     fi

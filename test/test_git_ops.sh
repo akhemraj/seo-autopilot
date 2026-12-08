@@ -238,3 +238,90 @@ mk_repo() { # -> sets REPO_PATH with a base commit on 'main'
   if scope_guard 2>/dev/null; then fail "code lines over MAX_DIFF_LINES must still fail"; else pass "code lines still bounded by MAX_DIFF_LINES"; fi
   TESTS_RUN=$((TESTS_RUN + 1))
 )
+
+# --- preflight_repo: transient network failures on the base-branch refresh ---
+# A missed launchd job fires on wake, often before the network is up; one
+# un-retried `git fetch` then kills the whole week's run before any agent
+# starts (edusageai 2026-10-07: "Recv failure: Operation timed out").
+mk_remote_repo() { # mk_repo + a bare origin that main tracks
+  mk_repo
+  REMOTE_PATH="$(mktemp -d)/origin.git"
+  git clone -q --bare "$REPO_PATH" "$REMOTE_PATH"
+  ( cd "$REPO_PATH"; git remote add origin "$REMOTE_PATH"
+    git fetch -q origin; git branch -q -u origin/main main )
+}
+# flaky_git <fail_count>: a GIT wrapper whose `fetch` fails the first N times,
+# logging every invocation to $GIT_LOG; everything else goes to the real git.
+flaky_git() {
+  local real; real="$(command -v git)"
+  GIT_LOG="$(mktemp)"; GIT="$(mktemp)"
+  cat > "$GIT" <<EOS
+#!/usr/bin/env bash
+echo " \$* " >> "$GIT_LOG"
+if [[ " \$* " == *" fetch "* ]]; then
+  n="\$(grep -c ' fetch ' "$GIT_LOG")"
+  if [[ "\$n" -le $1 ]]; then
+    echo "fatal: unable to access 'https://github.com/x/y.git/': Recv failure: Operation timed out" >&2
+    exit 128
+  fi
+fi
+exec "$real" "\$@"
+EOS
+  chmod +x "$GIT"; export GIT GIT_LOG
+}
+
+# Two timeouts then success: the run proceeds and main is refreshed.
+( mk_remote_repo; flaky_git 2; SLEEP=true; export SLEEP
+  ( cd "$(mktemp -d)" && git clone -q "$REMOTE_PATH" w && cd w \
+      && git config user.email t@t.co && git config user.name t \
+      && echo upstream > app/x/b.txt && git add -A && git commit -qm upstream && git push -q origin main )
+  source "$GITOPS"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if preflight_repo 2>/dev/null; then pass "preflight survives transient fetch timeouts"
+  else fail "preflight gave up on a transient fetch timeout"; fi
+  assert_eq "$(grep -c ' fetch ' "$GIT_LOG")" "3" "fetch is retried until it succeeds"
+  assert_eq "$(cd "$REPO_PATH" && git log -1 --format=%s)" "upstream" "main is fast-forwarded after the retried fetch"
+)
+
+# Persistent failure: bounded attempts, then fail closed.
+( mk_remote_repo; flaky_git 99; SLEEP=true; export SLEEP
+  source "$GITOPS"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if preflight_repo 2>/dev/null; then fail "preflight accepted a dead remote"
+  else pass "preflight fails closed when the remote stays unreachable"; fi
+  assert_eq "$(grep -c ' fetch ' "$GIT_LOG")" "3" "fetch retries are capped at three attempts"
+)
+
+# Each attempt is time-bounded so a stalled TCP connection cannot hold the
+# run for the OS-level receive timeout (~10 minutes) before the first retry.
+( mk_remote_repo; flaky_git 0; source "$GITOPS"
+  preflight_repo 2>/dev/null
+  assert_contains "$(grep ' fetch ' "$GIT_LOG")" "http.lowSpeedTime=" "fetch attempts carry a low-speed timeout"
+)
+
+# aeo_guard: a comment that merely *mentions* noindex (e.g. "the /mr variant is
+# noindexed below, so drop it from hreflang alternates") is not a directive.
+# beyond10th 2026-10-19: three such comment lines failed the run, and the real
+# noindex they referred to had been on main for weeks.
+( mk_repo; source "$GITOPS"
+  create_branch >/dev/null
+  ( cd "$REPO_PATH"
+    printf '%s\n' '// The /mr variant is noindexed below, so drop it from hreflang alternates.' \
+      '/* nosnippet is already applied by the layout */' \
+      ' * noindex stays on the Marathi variant only' \
+      '# noindex is handled in robots.js' \
+      '<!-- the mr page is noindexed -->' \
+      '{/* noindexed: see layout */}' \
+      'const alternates = enOnly(path) // mr is noindexed' \
+      >> app/x/a.txt
+    git commit -qam comments-mention-noindex )
+  if scope_guard 2>/dev/null; then pass "comments mentioning noindex pass aeo_guard"; else fail "a comment is not a directive — must not trip the snippet check"; fi
+  TESTS_RUN=$((TESTS_RUN + 1))
+)
+# ...but a directive on the same line as a comment is still a directive.
+( mk_repo; source "$GITOPS"
+  create_branch >/dev/null
+  ( cd "$REPO_PATH"; echo "robots: { index: false, googleBot: 'noindex' }, // mr only" >> app/x/a.txt; git commit -qam directive-with-comment )
+  if scope_guard 2>/dev/null; then fail "a real noindex beside a trailing comment must still fail aeo_guard"; else pass "directive beside a trailing comment still blocked"; fi
+  TESTS_RUN=$((TESTS_RUN + 1))
+)
