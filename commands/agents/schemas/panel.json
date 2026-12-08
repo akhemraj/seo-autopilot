@@ -1,0 +1,1 @@
+{"type":"object","properties":{"answer_summary":{"type":"string","maxLength":600},"brands_in_order":{"type":"array","items":{"type":"string"}},"cited_urls":{"type":"array","items":{"type":"string"}}},"required":["answer_summary","brands_in_order","cited_urls"],"additionalProperties":false}

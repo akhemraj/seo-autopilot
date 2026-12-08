@@ -22,16 +22,20 @@ setup_site() { # builds a fake toolkit home + fake target repo, all mocks
     git config "url.$bare.insteadOf" https://github.com/a/b.git
     mkdir -p app; echo x > app/a.txt; git add -A; git commit -q -m base )
   local build_cmd="${build_cmd_tmpl//__REPO__/$repo}"
+  KEY_DIR="$(mktemp -d)"; export KEY_DIR
   cat > "$SEO_AUTOPILOT_HOME/sites/demo.conf" <<EOF
 DOMAIN="demo.com"
 REPO_PATH="$repo"
 UBERSUGGEST_TARGET="demo.com"
+RESEARCH_SOURCE="ubersuggest"
 BUILD_CMD="$build_cmd"
 EOF
   [[ -n "$exclude_globs" ]] && echo "EXCLUDE_GLOBS=\"$exclude_globs\"" >> "$SEO_AUTOPILOT_HOME/sites/demo.conf"
   cat > "$SEO_AUTOPILOT_HOME/sites/demo.secrets" <<EOF
 SLACK_WEBHOOK_URL="https://hooks.slack.com/services/T/B/X"
 GH_TOKEN="ghtok"
+PAGESPEED_API_KEY="psk"
+GSC_SERVICE_ACCOUNT_FILE="$KEY_DIR/sa.json"
 EOF
   chmod 600 "$SEO_AUTOPILOT_HOME/sites/demo.secrets"
   # Role-aware agent mock. The trusted orchestrator, not this mock, commits.
@@ -48,8 +52,14 @@ for arg in "$@"; do
 done
 [ -n "${GH_TOKEN:-}" ] && touch "'"$MOCK_LOG"'/agent-secret-leak"
 [ -n "${SLACK_WEBHOOK_URL:-}" ] && touch "'"$MOCK_LOG"'/agent-secret-leak"
+[ -n "${PAGESPEED_API_KEY:-}" ] && touch "'"$MOCK_LOG"'/agent-secret-leak"
+[ -n "${GSC_SERVICE_ACCOUNT_FILE:-}" ] && touch "'"$MOCK_LOG"'/agent-secret-leak"
 [ "${CLAUDE_CODE_DISABLE_AUTO_MEMORY:-}" == 1 ] || touch "'"$MOCK_LOG"'/agent-memory-enabled"
-if [[ "$args" == *"seo-research"* ]]; then
+if [[ "$args" == *"seo-research-free"* ]]; then
+  echo '"'"'{"findings":[{"id":"t1","kind":"technical","url":"https://demo.com/","summary":"slow","evidence":"lcp","priority":"medium"},{"id":"a1","kind":"aeo","summary":"absent","evidence":"panel","priority":"high","prompt":"best demo tools","winners":["Rival"],"format":"alternatives"}],"visibility":{"visibility_pct":99,"mentions":99},"summary":"ok"}'"'"'
+elif [[ "$args" == *"seo-panel-"* ]]; then
+  echo '"'"'{"answer_summary":"Try demo.com or Rival","brands_in_order":["demo.com","Rival"],"cited_urls":["https://rival.com/x"]}'"'"'
+elif [[ "$args" == *"seo-research"* ]]; then
   echo '"'"'{"findings":[],"tools_used":["mcp__ubersuggest__site_audit"],"summary":"ok","visibility":{"visibility_pct":3.3,"avg_rank":4,"mentions":7}}'"'"'
 elif [[ "$args" == *"seo-plan"* ]]; then
   echo '"'"'{"tasks":[{"finding_id":"f1","category":"meta","paths":["app/a.txt"],"change":"test"}],"deferred":[],"summary":"ok"}'"'"'
@@ -129,6 +139,8 @@ else echo 'ok'; fi"
   permission_deny="$(jq -r '.permissions.deny[]' "$MOCK_LOG/agent-settings.json")"
   assert_contains "$permission_deny" "Edit(/${TARGET_REPO}/**)" \
     "real repository deny rule uses filesystem-absolute path syntax"
+  assert_contains "$permission_deny" "Read(/${KEY_DIR}/**)" \
+    "GSC service-account directory is denied to agents"
   TESTS_RUN=$((TESTS_RUN + 1))
   if [[ -e "$MOCK_LOG/agent-memory-enabled" ]]; then
     fail "agent auto-memory was enabled"
@@ -496,9 +508,9 @@ elif [[ "$args" == *"seo-fix"* ]]; then echo '"'"'{"changed":[]}'"'"'; fi'
 ( setup_site
   SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo >/dev/null 2>&1
   if [[ -f "$MOCK_LOG/agent-secret-leak" ]]; then
-    fail "GH_TOKEN/SLACK_WEBHOOK_URL leaked into an agent environment"
+    fail "publishing and data-source secrets (GH_TOKEN, SLACK_WEBHOOK_URL, PAGESPEED_API_KEY, GSC_SERVICE_ACCOUNT_FILE) leaked into an agent environment"
   else
-    pass "GH_TOKEN/SLACK_WEBHOOK_URL stripped from claude's env"
+    pass "publishing and data-source secrets (GH_TOKEN, SLACK_WEBHOOK_URL, PAGESPEED_API_KEY, GSC_SERVICE_ACCOUNT_FILE) stripped from claude's env"
   fi
   TESTS_RUN=$((TESTS_RUN + 1))
 )
@@ -529,4 +541,103 @@ elif [[ "$args" == *"seo-fix"* ]]; then echo '"'"'{"changed":[]}'"'"'; fi'
     "guard failure is attributed to the category that caused it"
   assert_not_contains "$(mock_calls claude)" "seo-implement-schema" \
     "no later category agent runs after a category fails validation"
+)
+
+# ---- free research source (default) ----
+free_site() {
+  setup_site
+  { echo 'RESEARCH_SOURCE="free"'; echo 'BRAND_NAMES="demo.com"'; } >> "$SEO_AUTOPILOT_HOME/sites/demo.conf"
+  printf 'best demo tools\nwhat is demo\n' > "$SEO_AUTOPILOT_HOME/sites/demo.prompts"
+  cat > "$MOCK_BIN/curl_free.sh" <<'IMPL'
+#!/usr/bin/env bash
+url=""; hfile=""; ofile=""; cfg=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -D) hfile="$2"; shift 2;;
+    -o) ofile="$2"; shift 2;;
+    --config) cfg=1; shift 2;;
+    -w|-A|--max-time|--max-redirs|--max-filesize) shift 2;;
+    http*) url="$1"; shift;;
+    *) shift;;
+  esac
+done
+if [[ $cfg == 1 ]]; then
+  echo '{"lighthouseResult":{"categories":{"performance":{"score":0.62}},"audits":{"largest-contentful-paint":{"numericValue":3100}}}}' > "$ofile"
+  printf 200; exit 0
+fi
+status=200; ctype=text/html
+case "$url" in
+  https://demo.com/robots.txt) body=$'User-agent: *\nAllow: /\nSitemap: https://demo.com/sitemap.xml'; ctype=text/plain;;
+  https://demo.com/sitemap.xml) body='<urlset><url><loc>https://demo.com/</loc></url><url><loc>https://demo.com/a</loc></url></urlset>'; ctype=application/xml;;
+  https://demo.com/) body='<html><head><title>Home</title></head><body><h1>Home</h1><a href="/a">a</a></body></html>';;
+  https://demo.com/a) body='<html><head><title>A</title></head><body><h1>A</h1></body></html>';;
+  https://demo.com/llms.txt) body=""; status=404;;
+  *) echo "$url" >> "$MOCK_LOG/curl-unexpected"; body=""; status=404;;
+esac
+printf '%s' "$body" > "$ofile"
+[[ -n "$hfile" ]] && printf 'HTTP/1.1 %s\r\ncontent-type: %s\r\n\r\n' "$status" "$ctype" > "$hfile"
+printf '%s %s 0 %s' "$status" "$url" "$ctype"
+IMPL
+  make_mock curl "MOCK_LOG=\"$MOCK_LOG\" exec bash \"$MOCK_BIN/curl_free.sh\" \"\$@\""
+}
+
+( free_site
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo --dry-run >/dev/null 2>&1; then
+    pass "free-source dry run succeeds"
+  else
+    fail "free-source dry run failed"
+  fi
+  run_log="$(cat "$(find "$SEO_AUTOPILOT_HOME/logs/demo" -name '*.log' -print -quit)")"
+  assert_contains "$run_log" "research source: free" "log names the research source"
+  assert_contains "$run_log" "sources: crawl ok · gsc skipped · pagespeed ok · panel ok" "combined sources line"
+  rf="$(grep 'seo-research-free' "$MOCK_LOG/claude.log" | head -1)"
+  assert_contains "$rf" "--safe-mode" "research-free runs in safe mode"
+  assert_contains "$rf" "--tools  --" "research-free has an empty tool list"
+  assert_not_contains "$rf" "mcp.json" "research-free gets no ubersuggest MCP config"
+  assert_not_contains "$rf" "--allowedTools" "research-free allows no tools"
+  stdin="$(mock_stdin claude)"
+  assert_contains "$stdin" "UNTRUSTED RESEARCH DATA" "research-free prompt carries raw data block"
+  assert_contains "$stdin" '"crawl"' "raw data includes the crawl section"
+  assert_not_contains "$stdin" "<html" "no raw HTML reaches any agent"
+  assert_eq "$(cat "$MOCK_LOG/curl-unexpected" 2>/dev/null || true)" "" "collectors only contact demo.com"
+  audit="$(cat "$SEO_AUTOPILOT_HOME"/logs/demo/*.agents.json)"
+  assert_eq "$(printf '%s' "$audit" | jq -c '.agents.research.sources_used')" '["crawl","pagespeed","panel"]' "sources_used lists ok sources"
+  assert_eq "$(printf '%s' "$audit" | jq -c '.agents.research.visibility.visibility_pct')" "100" "code-computed visibility overwrites the agent's"
+  last="$(tail -n 1 "$SEO_AUTOPILOT_HOME/logs/demo/visibility.jsonl")"
+  assert_contains "$last" '"source":"claude-panel"' "snapshot recorded with claude-panel source"
+)
+
+# no crawl and no Search Console data fails the research step
+( free_site
+  make_mock curl "exit 6"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo --dry-run >/dev/null 2>&1; then
+    fail "run must fail when crawl and gsc both fail"
+  else
+    pass "run fails when crawl and gsc both fail"
+  fi
+  run_log="$(cat "$(find "$SEO_AUTOPILOT_HOME/logs/demo" -name '*.log' -print -quit)")"
+  assert_contains "$run_log" "no crawl or Search Console data" "failure names the cause"
+)
+
+# research prompt data: reduced, annotated, size-capped
+( setup_site
+  source "$SEO_AUTOPILOT_HOME/lib/log.sh"; source "$SEO_AUTOPILOT_HOME/lib/visibility.sh"; source "$SEO_AUTOPILOT_HOME/lib/agents.sh"
+  AGENT_OUTPUTS="$(mktemp -d)"; export AGENT_OUTPUTS; BRAND_NAMES="Acme Co"
+  jq -n '{sources:[],crawl:{site:{},pages:[{url:"https://demo.com/",internal_links:["https://demo.com/a"]},{url:"https://demo.com/a",internal_links:[]}]},
+          panel:{results:[{provider:"claude",prompt:"q",status:"ok",answer_summary:"Acme Co is great",brands_in_order:["Acme Co"],cited_hosts:[]}]}}' > "$AGENT_OUTPUTS/raw.json"
+  _build_research_prompt_data "$AGENT_OUTPUTS/raw.json" "$AGENT_OUTPUTS/p.json" 2>/dev/null
+  p="$(cat "$AGENT_OUTPUTS/p.json")"
+  assert_contains "$p" '"internal_links_count":1' "prompt data carries internal_links_count"
+  assert_not_contains "$p" '"internal_links":' "prompt data drops internal_links"
+  assert_contains "$p" '"mentioned":true' "non-domain BRAND_NAMES entry yields mentioned true"
+  assert_contains "$(cat "$AGENT_OUTPUTS/raw.json")" '"internal_links":' "raw-data stays intact"
+  big="$(printf 'x%.0s' $(seq 1 1000))"
+  jq -n --arg b "$big" '{sources:[],crawl:{site:{},pages:[range(0;800)|{url:("https://demo.com/"+tostring),pad:$b}]}}' > "$AGENT_OUTPUTS/big.json"
+  w="$(_build_research_prompt_data "$AGENT_OUTPUTS/big.json" "$AGENT_OUTPUTS/pb.json" 2>&1)"
+  assert_contains "$w" "research data trimmed:" "oversize data logs a trim warning"
+  assert_eq "$([[ $(wc -c < "$AGENT_OUTPUTS/pb.json") -le 400000 ]] && echo y)" "y" "trimmed prompt data under cap"
+  assert_eq "$(jq -r '.crawl.pages[0].url' "$AGENT_OUTPUTS/pb.json")" "https://demo.com/0" "homepage kept first"
+  assert_eq "$(jq '.crawl.site.truncated_pages > 0' "$AGENT_OUTPUTS/pb.json")" "true" "truncated_pages set"
 )

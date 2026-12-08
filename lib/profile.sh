@@ -55,9 +55,12 @@ load_profile() {
   MAX_DIFF_LINES=""; BUILD_CMD=""; PR_LABELS=""; PR_REVIEWERS=""; NOTES=""
   BUILD_ISOLATION=""; BUILD_IMAGE=""; BUILD_MEMORY=""; BUILD_CPUS=""
   DEPENDENCY_CMD=""
+  RESEARCH_SOURCE=""; BRAND_NAMES=""; GSC_PROPERTY=""
+  CRAWL_MAX_PAGES=""; PANEL_MAX_PROMPTS=""
   SLACK_WEBHOOK_URL=""; GH_TOKEN=""
+  GSC_SERVICE_ACCOUNT_FILE=""; PAGESPEED_API_KEY=""
   _load_assignments "$conf" \
-    "DOMAIN REPO_PATH UBERSUGGEST_TARGET UBER_TOOLS UBERSUGGEST_MCP_URL BASE_BRANCH SCHEDULE_HOUR SCHEDULE_WEEKDAY EDITABLE_GLOBS EXCLUDE_GLOBS MAX_FILES MAX_NEW_PAGES MAX_DIFF_LINES BUILD_CMD DEPENDENCY_CMD PR_LABELS PR_REVIEWERS NOTES BUILD_ISOLATION BUILD_IMAGE BUILD_MEMORY BUILD_CPUS" \
+    "DOMAIN REPO_PATH UBERSUGGEST_TARGET UBER_TOOLS UBERSUGGEST_MCP_URL BASE_BRANCH SCHEDULE_HOUR SCHEDULE_WEEKDAY EDITABLE_GLOBS EXCLUDE_GLOBS MAX_FILES MAX_NEW_PAGES MAX_DIFF_LINES BUILD_CMD DEPENDENCY_CMD PR_LABELS PR_REVIEWERS NOTES BUILD_ISOLATION BUILD_IMAGE BUILD_MEMORY BUILD_CPUS RESEARCH_SOURCE BRAND_NAMES GSC_PROPERTY CRAWL_MAX_PAGES PANEL_MAX_PROMPTS" \
     || return 1
   if [[ -e "$secrets" ]]; then
     [[ -f "$secrets" && ! -L "$secrets" && -O "$secrets" ]] || {
@@ -70,7 +73,7 @@ load_profile() {
       echo "secrets file must have mode 600: $secrets" >&2
       return 1
     }
-    _load_assignments "$secrets" "SLACK_WEBHOOK_URL GH_TOKEN" || return 1
+    _load_assignments "$secrets" "SLACK_WEBHOOK_URL GH_TOKEN GSC_SERVICE_ACCOUNT_FILE PAGESPEED_API_KEY" || return 1
   fi
 
   # Defaults
@@ -91,6 +94,15 @@ load_profile() {
   BUILD_MEMORY="${BUILD_MEMORY:-2g}"
   BUILD_CPUS="${BUILD_CPUS:-2}"
   DEPENDENCY_CMD="${DEPENDENCY_CMD:-auto}"
+  RESEARCH_SOURCE="${RESEARCH_SOURCE:-free}"
+  if [[ -n "$BRAND_NAMES" ]]; then
+    BRAND_NAMES_DEFAULTED=0
+  else
+    # "edusageai.com" never matches the written brand "EduSageAI", so also try the label.
+    BRAND_NAMES="$DOMAIN|${DOMAIN%%.*}"; BRAND_NAMES_DEFAULTED=1
+  fi
+  CRAWL_MAX_PAGES="${CRAWL_MAX_PAGES:-50}"
+  PANEL_MAX_PROMPTS="${PANEL_MAX_PROMPTS:-30}"
   UBER_TOOLS="${UBER_TOOLS:-mcp__ubersuggest__*}"
   UBERSUGGEST_MCP_URL="${UBERSUGGEST_MCP_URL:-https://ubersuggest-mcp.neilpatelapi.com/mcp}"
 
@@ -98,7 +110,9 @@ load_profile() {
   local missing=()
   [[ -n "$DOMAIN" ]] || missing+=("DOMAIN")
   [[ -n "$REPO_PATH" ]] || missing+=("REPO_PATH")
-  [[ -n "$UBERSUGGEST_TARGET" ]] || missing+=("UBERSUGGEST_TARGET")
+  if [[ "$RESEARCH_SOURCE" == "ubersuggest" ]]; then
+    [[ -n "$UBERSUGGEST_TARGET" ]] || missing+=("UBERSUGGEST_TARGET")
+  fi
   if [[ ${#missing[@]} -gt 0 ]]; then
     echo "profile '$slug' missing required: ${missing[*]}" >&2; return 1
   fi
@@ -107,6 +121,18 @@ load_profile() {
   fi
   [[ "$MAX_FILES" =~ ^[0-9]+$ && "$MAX_NEW_PAGES" =~ ^[0-9]+$ && "$MAX_DIFF_LINES" =~ ^[0-9]+$ ]] || {
     echo "profile '$slug': MAX_FILES, MAX_NEW_PAGES, and MAX_DIFF_LINES must be non-negative integers" >&2
+    return 1
+  }
+  [[ "$RESEARCH_SOURCE" == "free" || "$RESEARCH_SOURCE" == "ubersuggest" ]] || {
+    echo "profile '$slug': RESEARCH_SOURCE must be free or ubersuggest" >&2
+    return 1
+  }
+  [[ "$CRAWL_MAX_PAGES" =~ ^[0-9]+$ && "$PANEL_MAX_PROMPTS" =~ ^[0-9]+$ ]] || {
+    echo "profile '$slug': CRAWL_MAX_PAGES and PANEL_MAX_PROMPTS must be non-negative integers" >&2
+    return 1
+  }
+  [[ -z "$GSC_SERVICE_ACCOUNT_FILE" || "$GSC_SERVICE_ACCOUNT_FILE" == /* ]] || {
+    echo "profile '$slug': GSC_SERVICE_ACCOUNT_FILE must be an absolute path" >&2
     return 1
   }
   [[ "$BUILD_ISOLATION" == "docker" ]] || {
@@ -118,5 +144,6 @@ load_profile() {
     SCHEDULE_WEEKDAY EDITABLE_GLOBS EXCLUDE_GLOBS MAX_FILES MAX_NEW_PAGES \
     MAX_DIFF_LINES BUILD_CMD PR_LABELS PR_REVIEWERS NOTES BUILD_ISOLATION \
     BUILD_IMAGE BUILD_MEMORY BUILD_CPUS DEPENDENCY_CMD UBER_TOOLS UBERSUGGEST_MCP_URL \
-    SLACK_WEBHOOK_URL GH_TOKEN
+    SLACK_WEBHOOK_URL GH_TOKEN RESEARCH_SOURCE BRAND_NAMES BRAND_NAMES_DEFAULTED GSC_PROPERTY \
+    CRAWL_MAX_PAGES PANEL_MAX_PROMPTS GSC_SERVICE_ACCOUNT_FILE PAGESPEED_API_KEY
 }

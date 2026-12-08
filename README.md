@@ -4,7 +4,7 @@
 least-privilege AI agents, gated by hard safety rules, and never merged without
 you.**
 
-SEO Autopilot pulls real findings from [Ubersuggest](https://neilpatel.com/ubersuggest/) (via its MCP server) — classical site-audit and keyword data **plus AI Search Visibility** (which prompts ChatGPT and Gemini answer without naming you, and who they name instead) — lets a headless Claude agent team turn them into **scoped code edits** (titles, meta, JSON-LD, alt text, on-page copy, comparison and answer-first pages), then opens a **pull request** and pings you on **Slack** with the week's AI-visibility trend. Run it manually or schedule it with `launchd`, cron/systemd, or Windows Task Scheduler through WSL2. You just review and merge.
+SEO Autopilot gathers real findings from **free data** — a crawl of your own site, Google Search Console, PageSpeed Insights, and a Claude prompt panel that checks which customer questions an AI assistant answers without naming you (or optionally from [Ubersuggest](https://neilpatel.com/ubersuggest/) via its MCP server) — lets a headless Claude agent team turn them into **scoped code edits** (titles, meta, JSON-LD, alt text, on-page copy, comparison and answer-first pages), then opens a **pull request** and pings you on **Slack** with the week's AI-visibility trend. Run it manually or schedule it with `launchd`, cron/systemd, or Windows Task Scheduler through WSL2. You just review and merge.
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)
 ![Shell](https://img.shields.io/badge/built%20with-bash-4EAA25?logo=gnubash&logoColor=white)
@@ -24,7 +24,7 @@ service and no server component.
 | You need | Why |
 | --- | --- |
 | **Claude Code CLI, installed *and* authenticated** | Every agent is a headless `claude -p` run. A **Claude subscription or an Anthropic API key** both work — see [plans and run cost](#claude-code-plans-and-run-cost). |
-| **A paid Ubersuggest account with MCP access** | The research agent's only data source. |
+| **A Google Cloud service account with Search Console access** | Free research reads Search Console through it (see [Free research setup](#free-research-setup)). A PageSpeed API key is optional but recommended. Ubersuggest is only needed if you switch `RESEARCH_SOURCE` to `ubersuggest`. |
 | **Docker (Desktop, Engine, or Colima) running** | The build gate refuses to run agent-written code on the host. |
 | **`git`, `jq`, `gitleaks`, `curl`, Bash** | Safety gates, secret scanning, and PR creation. No Bash 4 features are used, so macOS's stock 3.2 is fine. |
 | **A fine-grained GitHub PAT + a Slack incoming webhook** | Pushing the branch, opening the PR, and alerting you. |
@@ -41,8 +41,7 @@ claude -p "reply with: ok"
 ```bash
 # 1 — one-time machine setup
 brew install jq gitleaks && brew install --cask docker   # Linux/WSL2: see One-time setup
-claude mcp add --transport http --scope user ubersuggest https://ubersuggest-mcp.neilpatelapi.com/mcp
-claude   # then run /mcp and authorize ubersuggest, once, interactively
+# (Ubersuggest only: see One-time setup, item 5)
 
 # 2 — get the orchestrator
 git clone https://github.com/akhemraj/seo-autopilot.git
@@ -53,6 +52,8 @@ bin/add-site.sh mysite            # add --no-schedule on Linux/WSL2
 
 # 4 — add credentials to the generated, gitignored secrets file
 #     sites/mysite.secrets  →  SLACK_WEBHOOK_URL="…"  and  GH_TOKEN="github_pat_…"
+#     plus GSC_SERVICE_ACCOUNT_FILE and PAGESPEED_API_KEY (see Free research setup),
+#     and a few customer questions in sites/mysite.prompts
 
 # 5 — rehearse the entire workflow: no push, no PR, no Slack
 bin/run.sh mysite --dry-run
@@ -97,7 +98,8 @@ Crucially, it is **safe to run unattended**:
 - 🧠 **Answer-engine optimisation (AEO)** — the `aeo` specialist builds the
   page formats LLMs actually cite (comparison, alternatives, audience and
   integration pages; answer-first rewrites with sourced statistics), driven by
-  the prompts where Ubersuggest shows competitors mentioned and you absent.
+  the prompts where the research source (the Claude prompt panel by default,
+  or Ubersuggest) shows competitors mentioned and you absent.
   Every report ends with an **off-site action queue** for the work only humans
   can do — third-party listicles, review-site profiles, facts to supply — and
   Slack carries the visibility trend (`AI visibility: 3.3% (▲ 1.2 pts)`).
@@ -129,7 +131,7 @@ Crucially, it is **safe to run unattended**:
 flowchart TD
     A["⏰ Platform scheduler — weekly"] --> B["bin/run.sh &lt;slug&gt;"]
     B --> C["Preflight — refresh base + create tracked-only workspace"]
-    C --> D["🔎 Research agent<br/>Ubersuggest MCP only"]
+    C --> D["🔎 Collectors (code) → research agent<br/>no tools; Ubersuggest MCP only if selected"]
     D --> P["🗺️ Read-only planner"]
     P --> W["🤖 Path-locked specialists<br/>meta · schema · a11y · content · aeo"]
     W --> T["📝 Report writer"]
@@ -164,7 +166,7 @@ flowchart TD
   ▶  [1/8] Preflight — refresh 'main'
      ✓  tracked-only workspace created from main
   ▶  [2/8] Agent team — research, plan, implement, report, review
-     •  research: 18 finding(s) · aeo 6 · tools: mcp__ubersuggest__…
+     •  research: 18 finding(s) · aeo 6 · sources: crawl, gsc, pagespeed, panel
      •  AI visibility: 3.3% (▲ 1.2 pts) · rank 4 · 7 mentions
      •  plan: 8 task(s) · meta 2 · schema 1 · a11y 1 · content 2 · aeo 2 · deferred 3
      •  agents working... 80s · 2 accepted category commit(s) · 1 pending file(s)
@@ -213,7 +215,12 @@ invocations — research, planner, five category specialists, report writer, and
 one review pass (a candidate is not re-reviewed unless something changed it,
 e.g. the build fixer) — reading and editing real repository files. The optional
 paths add more: a rejected review costs a revision, a report refresh, and a
-re-review; a failed build costs a fixer plus another review. Weekly runs on a
+re-review; a failed build costs a fixer plus another review. With the default
+free research source the research agent reads a code-collected data bundle (up to
+~400 KB of prompt), and the **prompt panel adds up to `PANEL_MAX_PROMPTS` (default 30)
+extra web-search invocations of about 1–2 minutes each**, so a free run can take
+30–60 minutes longer and use markedly more quota than the nine above; lower
+`PANEL_MAX_PROMPTS` to trim it. Weekly runs on a
 Pro plan can therefore crowd out your interactive usage; **Max or API billing
 is the comfortable choice** for unattended scheduling.
 
@@ -223,18 +230,40 @@ run fails with an unrecognized-flag error, update Claude Code (`claude --version
 
 ## One-time setup
 
-1. **Ubersuggest MCP authorization** — a claude.ai *connector* is not enough
-   for a headless `claude -p` run. Register and authorize the server once:
-   ```bash
-   claude mcp add --transport http --scope user ubersuggest https://ubersuggest-mcp.neilpatelapi.com/mcp
-   ```
-   Authorize once interactively (`claude` → `/mcp` → ubersuggest), then verify a headless run sees it:
-   ```bash
-   claude -p "call ubersuggest auth_status and report the output" --allowedTools "mcp__ubersuggest__*"
-   ```
-   It should print your account/tier. During an autopilot run, the orchestrator
-   supplies its own strict MCP configuration containing only this Ubersuggest
-   endpoint; tracked or user Claude settings cannot add another MCP server.
+1. **Free research setup** <a id="free-research-setup"></a>— the default research source needs no paid account:
+   1. In Google Cloud, create a project, enable the **Search Console API**, create a
+      **service account**, and download its JSON key to a private location such as
+      `~/.config/seo-autopilot/` (`chmod 600` the key file).
+   2. In Search Console, add the service account's email as a **restricted** user on
+      each property. Restricted is enough; it only reads.
+   3. Optional but recommended: create a free **PageSpeed Insights API key** in the same
+      Google Cloud project.
+   4. In `sites/<slug>.secrets` set `GSC_SERVICE_ACCOUNT_FILE="/absolute/path/key.json"` (must be an **absolute path**;
+      keep the key file `chmod 600`) and
+      `PAGESPEED_API_KEY="…"`. Both are stripped from every agent's environment, and the
+      key file's directory is denied to agents.
+   5. In `sites/<slug>.conf` set `GSC_PROPERTY` (`sc-domain:example.com` or
+      `https://www.example.com/`) and `BRAND_NAMES` (`|`-separated; any panel question that
+      names one of them is dropped, because it would always "find" you). Set it to the exact
+      brand string(s), e.g. `EduSageAI|edusageai.com`; the default only guesses the domain label.
+   6. Put the questions your customers ask an AI assistant in `sites/<slug>.prompts` — one
+      per line, `#` for comments, gitignored. `add-site.sh` creates it with examples only.
+      Keep to a few dozen; `PANEL_MAX_PROMPTS` (default 30) caps it.
+
+   Each run, plain-code collectors crawl up to `CRAWL_MAX_PAGES` (default 50) pages from
+   your sitemap, pull Search Console for the last 28 days against the prior 28, run
+   PageSpeed (mobile) on the homepage and top four pages, and ask Claude each panel
+   question with only `WebSearch` allowed. The combined `raw-data.json` goes to a research
+   agent with no tools. Visibility numbers are computed in code. The run fails only if
+   both the crawl and Search Console come back empty.
+
+   **Panel caveats:** it measures Claude only (not ChatGPT, Perplexity, or Gemini); each
+   question is asked once a week, so week-to-week changes are noisy; and expect roughly
+   1–2 minutes per question. History is kept per source, so the first free run reports a
+   "first snapshot" rather than a trend against old Ubersuggest data.
+
+   **Switching back to Ubersuggest:** set `RESEARCH_SOURCE="ubersuggest"` and
+   `UBERSUGGEST_TARGET` in the conf, and complete item 5 below.
 2. **Runtime safety dependencies**:
    ```bash
    brew install jq gitleaks
@@ -249,6 +278,18 @@ run fails with an unrecognized-flag error, update Claude Code (`claude --version
    agent-written project code directly on the host.
 3. **Slack incoming webhook** — create one for the channel you want alerts in.
 4. **Fine-grained GitHub PAT** — scoped to the target repo only, permissions **Contents: R/W** + **Pull requests: R/W**, with an expiry.
+5. **Ubersuggest MCP authorization (optional, only for `RESEARCH_SOURCE="ubersuggest"`)** — a claude.ai *connector* is not enough
+   for a headless `claude -p` run. Register and authorize the server once:
+   ```bash
+   claude mcp add --transport http --scope user ubersuggest https://ubersuggest-mcp.neilpatelapi.com/mcp
+   ```
+   Authorize once interactively (`claude` → `/mcp` → ubersuggest), then verify a headless run sees it:
+   ```bash
+   claude -p "call ubersuggest auth_status and report the output" --allowedTools "mcp__ubersuggest__*"
+   ```
+   It should print your account/tier. During an autopilot run, the orchestrator
+   supplies its own strict MCP configuration containing only this Ubersuggest
+   endpoint; tracked or user Claude settings cannot add another MCP server.
 
 ## Add a site
 
@@ -287,7 +328,8 @@ By default it creates the site profile, a permission-restricted secrets file,
 and a macOS launchd schedule. `--no-schedule` creates the same profile, secrets
 file, clone, and logs directory without invoking `launchctl`. For unattended
 setup, provide values through `AS_*` environment variables (`AS_DOMAIN`,
-`AS_REPO_PATH`, `AS_REPO_URL`, `AS_UBERSUGGEST_TARGET`, …).
+`AS_REPO_PATH`, `AS_REPO_URL`, `AS_RESEARCH_SOURCE`, `AS_BRAND_NAMES`, `AS_GSC_PROPERTY`,
+`AS_UBERSUGGEST_TARGET` (asked only for the Ubersuggest source), …).
 
 ## Platform scheduling
 
@@ -358,7 +400,12 @@ Native Windows shells are not supported; run the Bash workflow inside WSL2.
 |---|---:|---|
 | `DOMAIN` | *required* | Public website domain, used in logs, reports, and PR titles. |
 | `REPO_PATH` | *required* | Absolute path to the dedicated local Git clone the automation edits. |
-| `UBERSUGGEST_TARGET` | *required* | Domain / project identifier queried through the Ubersuggest MCP. |
+| `RESEARCH_SOURCE` | `free` | `free` (crawl + Search Console + PageSpeed + Claude prompt panel) or `ubersuggest`. |
+| `BRAND_NAMES` | `$DOMAIN\|<first label>` (e.g. `example.com\|example`) | Pipe-separated brand strings; panel questions naming any of them are dropped. |
+| `GSC_PROPERTY` | — | Search Console property, e.g. `sc-domain:example.com` or `https://www.example.com/`. |
+| `CRAWL_MAX_PAGES` | `50` | Max pages crawled from the sitemap per run. |
+| `PANEL_MAX_PROMPTS` | `30` | Max questions asked from `sites/<slug>.prompts` per run. |
+| `UBERSUGGEST_TARGET` | — | Required only when `RESEARCH_SOURCE="ubersuggest"`: domain / project identifier queried through the Ubersuggest MCP. |
 | `BASE_BRANCH` | `main` | Branch refreshed before each run and used as the PR base. |
 | `SCHEDULE_HOUR` | `12` | Local start hour, 24-hour (`0–23`). |
 | `SCHEDULE_WEEKDAY` | `1` | launchd weekday: `0`=Sun, `1`=Mon, … `6`=Sat. |
@@ -381,11 +428,12 @@ Native Windows shells are not supported; run the Bash workflow inside WSL2.
 - Your selected platform scheduler triggers `bin/run.sh <slug>`. macOS launchd
   uses the profile's default Monday-noon schedule; cron/systemd/Task Scheduler
   use the schedule you configure externally.
-- Research can call only the explicitly configured Ubersuggest MCP tools. When
-  the Ubersuggest project has an AI Search Visibility brand, it also records
-  this run's visibility snapshot to `logs/<slug>/visibility.jsonl` (mode 600);
+- By default, plain-code collectors gather the evidence and a tool-less research
+  agent turns it into findings; with `RESEARCH_SOURCE="ubersuggest"` the research
+  agent instead calls only the configured Ubersuggest MCP tools. Either way, when
+  AI-visibility data exists it records this run's visibility snapshot to `logs/<slug>/visibility.jsonl` (mode 600);
   the report and Slack show the delta against the previous run. Without a
-  brand, classical findings alone drive the run. The planner and reviewer are
+  prompts file (or, for Ubersuggest, a brand), classical findings alone drive the run. The planner and reviewer are
   read-only. Each implementation specialist receives
   an exact path allowlist derived from the plan; changing any companion path
   that the planner did not name fails the run.
@@ -419,8 +467,9 @@ Native Windows shells are not supported; run the Bash workflow inside WSL2.
 ## Safety
 
 - **PR-only** — never auto-merges. Build failure → the PR opens as a **draft** labeled `needs-fix`; reviewer findings still open after the revision pass → **draft** labeled `needs-review`; a surviving `critical` finding → no PR.
-- **Least-privilege roles** — research has Ubersuggest MCP access but no
-  filesystem tools; planning and review are read-only; edit roles have no Bash,
+- **Least-privilege roles** — research has no tools in free mode (or Ubersuggest MCP
+  access but no filesystem tools if selected); the prompt panel agent has `WebSearch`
+  only and sees one question; planning and review are read-only; edit roles have no Bash,
   Git, web, skills, or MCP tools and are constrained by trusted exact paths.
 - **Scope lock** — `scope_guard` fails closed *before* the build: every changed file must match `EDITABLE_GLOBS`, must match none of `EXCLUDE_GLOBS` (including nested paths), binary changes are rejected, per-run caps are enforced, and the worktree must have no stray uncommitted edits.
 - **AEO anti-pattern guard** — `aeo_guard` (part of the same gate) rejects a

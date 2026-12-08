@@ -30,7 +30,7 @@ init_agent_audit() {
 
 _audit_output_is_safe() {
   local file="$1" secret
-  for secret in "${GH_TOKEN:-}" "${SLACK_WEBHOOK_URL:-}"; do
+  for secret in "${GH_TOKEN:-}" "${SLACK_WEBHOOK_URL:-}" "${PAGESPEED_API_KEY:-}"; do
     [[ -z "$secret" ]] && continue
     if printf '%s\n' "$secret" | grep -F -q -f - "$file"; then
       return 1
@@ -85,54 +85,18 @@ _audit_set_summary() {
   mv -f "$tmp" "$AGENT_AUDIT"
 }
 
-_visibility_log() { printf '%s' "$SEO_AUTOPILOT_HOME/logs/$SLUG/visibility.jsonl"; }
-
-# Append this run's AI Search Visibility snapshot (if research produced one)
-# so later runs, the report, and Slack can show a trend. Missing data is not an
-# error: classical SEO findings still drive the run.
-record_visibility_snapshot() {
-  local findings="$1" log tmp
-  jq -e '.visibility | type == "object"' "$findings" >/dev/null 2>&1 || return 0
-  log="$(_visibility_log)"
-  mkdir -p "$(dirname "$log")"
-  tmp="$(mktemp "$(dirname "$log")/.visibility.XXXXXX")"
-  [[ -f "$log" ]] && cat "$log" > "$tmp"
-  jq -c --arg run_date "$SEO_RUN_DATE" '{run_date: $run_date} + .visibility' \
-    "$findings" >> "$tmp" || { rm -f "$tmp"; return 1; }
-  chmod 600 "$tmp"
-  mv -f "$tmp" "$log"
-}
-
-# One-line trend, e.g. "AI visibility: 3.3% (▲ 0.5 pts) · rank 4 · 7 mentions".
-# Prints nothing when no snapshot exists.
-visibility_summary_line() {
-  local log; log="$(_visibility_log)"
-  [[ -s "$log" ]] || return 0
-  jq -s -r '
-    .[-1] as $c |
-    (if length > 1 then .[-2] else null end) as $p |
-    ($c.visibility_pct // 0) as $v |
-    (if $p then ($v - ($p.visibility_pct // 0)) else null end) as $d |
-    "AI visibility: \($v)% " +
-    (if $d == null then "(first snapshot)"
-     elif $d >= 0 then "(▲ \($d * 10 | round / 10) pts)"
-     else "(▼ \(-$d * 10 | round / 10) pts)" end) +
-    " · rank " + (if $c.avg_rank == null then "—" else ($c.avg_rank | tostring) end) +
-    " · \($c.mentions // 0) mentions"
-  ' "$log" 2>/dev/null || true
-}
-
 _write_agent_runtime_config() {
   local settings="$AGENT_RUN_DIR/settings.json"
   local mcp="$AGENT_RUN_DIR/mcp.json"
   jq -n --arg real "$REPO_PATH" \
-    --arg home "$SEO_AUTOPILOT_HOME" '{
+    --arg home "$SEO_AUTOPILOT_HOME" \
+    --arg keydir "${GSC_SERVICE_ACCOUNT_FILE:+$(dirname "$GSC_SERVICE_ACCOUNT_FILE")}" '{
     permissions: {
       # In Claude Code permission rules, one leading slash is relative to the
       # project root and two leading slashes mean filesystem-absolute. Agents
       # start in the isolated workspace, so these rules grant access only there.
       allow: ["Read(/**)", "Edit(/**)"],
-      deny: [
+      deny: ([
         "Read(//**/.env)", "Read(//**/.env.*)", "Read(//**/*.secrets)",
         "Read(//**/.git/**)", "Edit(//**/.git/**)",
         "Read(//**/.ssh/**)", "Read(//**/.aws/**)",
@@ -143,7 +107,7 @@ _write_agent_runtime_config() {
         "Read(/" + $real + "/**)", "Edit(/" + $real + "/**)",
         "Read(/" + $home + "/sites/**)", "Edit(/" + $home + "/sites/**)",
         "Read(/" + $home + "/logs/**)", "Edit(/" + $home + "/logs/**)"
-      ]
+      ] + (if $keydir == "" then [] else ["Read(/" + $keydir + "/**)"] end))
     },
     sandbox: {
       enabled: true,
@@ -164,6 +128,13 @@ _agent_prompt() {
     log_err "missing agent prompt: $template"
     return 1
   }
+  if [[ "$role" == "panel" ]]; then
+    # The panel must behave like an ordinary assistant: the template and the
+    # question only. No run config, NOTES, domain, brand or untrusted blocks.
+    cat "$template"
+    printf '\n\nQUESTION: %s\n' "${PANEL_QUESTION:-}"
+    return 0
+  fi
   {
     cat "$template"
     printf '\n\n--- TRUSTED RUN CONFIG ---\n'
@@ -174,7 +145,13 @@ _agent_prompt() {
       "$MAX_FILES" "$MAX_NEW_PAGES" "$MAX_DIFF_LINES"
     printf 'CATEGORY=%s\nNOTES=%s\n' "$category" "$NOTES"
     printf '%s\n' '--- END TRUSTED RUN CONFIG ---'
-    if [[ -f "$AGENT_OUTPUTS/findings.json" ]]; then
+    if [[ "$role" == "research-free" ]]; then
+      if [[ -f "$AGENT_OUTPUTS/raw-data.prompt.json" ]]; then
+        printf '\n--- UNTRUSTED RESEARCH DATA ---\n'
+        cat "$AGENT_OUTPUTS/raw-data.prompt.json"
+        printf '\n--- END UNTRUSTED RESEARCH DATA ---\n'
+      fi
+    elif [[ -f "$AGENT_OUTPUTS/findings.json" ]]; then
       printf '\n--- UNTRUSTED RESEARCH DATA ---\n'
       cat "$AGENT_OUTPUTS/findings.json"
       printf '\n--- END UNTRUSTED RESEARCH DATA ---\n'
@@ -199,10 +176,15 @@ _agent_prompt() {
       cat "$AGENT_OUTPUTS/revise-paths.txt"
       printf '%s\n' '--- END TRUSTED EXACT REVIEW-REVISION PATH ALLOWLIST ---'
     fi
-    if [[ "$role" == "report" && -s "$(_visibility_log)" ]]; then
-      printf '\n--- TRUSTED VISIBILITY HISTORY (oldest first, one JSON object per run) ---\n'
-      tail -6 "$(_visibility_log)"
-      printf '%s\n' '--- END TRUSTED VISIBILITY HISTORY ---'
+    if [[ "$role" == "report" ]]; then
+      local snapshot_source=claude-panel history
+      [[ "${RESEARCH_SOURCE:-free}" == "ubersuggest" ]] && snapshot_source=ubersuggest
+      history="$(visibility_history_for_report "$snapshot_source")"
+      if [[ -n "$history" ]]; then
+        printf '\n--- TRUSTED VISIBILITY HISTORY (oldest first, one JSON object per run) ---\n'
+        printf '%s\n' "$history"
+        printf '%s\n' '--- END TRUSTED VISIBILITY HISTORY ---'
+      fi
     fi
     if [[ "$role" == "report" ]]; then
       local c
@@ -252,6 +234,9 @@ _invoke_agent() {
   local raw="$AGENT_RUN_DIR/$role${category:+-$category}.raw"
   local schema="$SEO_AUTOPILOT_HOME/commands/agents/schemas/$role.json"
   local attempt rc status max_attempts=3
+  # Only the panel role may search the web; every other role keeps WebSearch denied.
+  local disallowed="Bash,Skill,WebFetch,WebSearch,NotebookEdit"
+  [[ "$role" == "panel" ]] && disallowed="Bash,Skill,WebFetch,NotebookEdit"
   _agent_prompt "$role" "$category" > "$prompt" || return 1
   chmod 600 "$prompt"
 
@@ -264,7 +249,7 @@ _invoke_agent() {
     --permission-mode dontAsk
     --settings "$AGENT_RUN_DIR/settings.json"
     --tools "$tools"
-    --disallowedTools "Bash,Skill,WebFetch,WebSearch,NotebookEdit"
+    --disallowedTools "$disallowed"
     --output-format json
   )
   # Safe mode disables all MCP servers, including the explicit strict config.
@@ -281,13 +266,22 @@ _invoke_agent() {
       --allowedTools "${UBER_TOOLS:-mcp__ubersuggest__*}")
   else
     args+=(--mcp-config '{"mcpServers":{}}' --strict-mcp-config)
+    [[ "$role" == "panel" ]] && args+=(--allowedTools WebSearch)
+  fi
+
+  # The panel has no file tools; run it from an empty directory so no repo
+  # CLAUDE.md/AGENTS.md (which may name the brand) can ever load.
+  local cwd="$AGENT_WORKSPACE"
+  if [[ "$role" == "panel" ]]; then
+    cwd="$AGENT_RUN_DIR/panel-cwd"
+    [[ -d "$cwd" ]] || mkdir -m 700 "$cwd" || return 1
   fi
 
   for (( attempt=1; attempt<=max_attempts; attempt++ )); do
     rc=0
     (
-      cd "$AGENT_WORKSPACE"
-      env -u GH_TOKEN -u SLACK_WEBHOOK_URL \
+      cd "$cwd"
+      env -u GH_TOKEN -u SLACK_WEBHOOK_URL -u PAGESPEED_API_KEY -u GSC_SERVICE_ACCOUNT_FILE \
         CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 \
         "$CLAUDE" "${args[@]}" < "$prompt" > "$raw"
     ) || rc=$?
@@ -331,6 +325,86 @@ _invoke_agent() {
 }
 
 run_research_agent() {
+  if [[ "${RESEARCH_SOURCE:-free}" == "ubersuggest" ]]; then
+    _run_research_ubersuggest
+  else
+    _run_research_free
+  fi
+}
+
+# Reduced, annotated copy of raw-data.json for the prompt: internal_links
+# become a count (code alone needs them), panel results carry code-computed
+# mentioned/rank, and crawl pages are trimmed from the end past the size cap.
+_build_research_prompt_data() { # raw_json out_json
+  local raw="$1" out="$2" cap=400000 omitted=0 total tmp
+  tmp="$(mktemp "$AGENT_OUTPUTS/.prompt.XXXXXX")" || return 1
+  annotate_panel_mentions "$raw" | jq -c '
+    if (.crawl.pages | type) == "array" then
+      .crawl.pages |= map(if has("internal_links") then
+        del(.internal_links) + {internal_links_count: ((.internal_links // []) | length)} else . end)
+    else . end' > "$tmp" || { rm -f "$tmp"; return 1; }
+  if [[ "$(wc -c < "$tmp" | tr -d ' ')" -gt "$cap" ]]; then
+    total="$(jq '.crawl.pages | length' "$tmp")"
+    local keep="$total" next
+    while [[ "$keep" -gt 1 ]]; do
+      keep=$(( keep - (keep + 9) / 10 ))
+      [[ "$keep" -lt 1 ]] && keep=1
+      jq -c --argjson k "$keep" --argjson t "$total" \
+        '.crawl.pages |= .[:$k] | .crawl.site.truncated_pages = ($t - $k)' "$tmp" > "$tmp.n" \
+        || { rm -f "$tmp" "$tmp.n"; return 1; }
+      next="$(wc -c < "$tmp.n" | tr -d ' ')"
+      omitted=$(( total - keep ))
+      [[ "$next" -le "$cap" ]] && break
+    done
+    jq -c --argjson k "$keep" --argjson t "$total" \
+      '.crawl.pages |= .[:$k] | .crawl.site.truncated_pages = ($t - $k)' "$tmp" > "$tmp.n" || return 1
+    mv -f "$tmp.n" "$tmp"
+    log_warn "research data trimmed: $omitted crawl pages omitted"
+  fi
+  chmod 600 "$tmp"
+  mv -f "$tmp" "$out"
+}
+
+_run_research_free() {
+  local raw="$AGENT_OUTPUTS/raw-data.json" findings="$AGENT_OUTPUTS/findings.json"
+  local vis tmp used line
+  if ! collect_raw_data "$raw"; then
+    log_err "no crawl or Search Console data"
+    return 1
+  fi
+  line="$(jq -r '[.sources[] | "\(.name) \(.status)"] | join(" · ")' "$raw")"
+  log_info "sources: $line"
+  _build_research_prompt_data "$raw" "$AGENT_OUTPUTS/raw-data.prompt.json" || return 1
+  _invoke_agent research-free "" "$findings" || return 1
+  jq -e '.findings | type == "array"' "$findings" >/dev/null || return 1
+  vis=""
+  if ! vis="$(compute_visibility "$raw")"; then
+    log_warn "could not compute AI visibility from $raw"
+    vis=""
+  fi
+  used="$(jq -c '[.sources[] | select(.status == "ok") | .name]' "$raw")" || return 1
+  tmp="$(mktemp "$AGENT_OUTPUTS/.findings.XXXXXX")"
+  jq --argjson used "$used" --arg vis "$vis" '
+    del(.visibility) + {sources_used: $used}
+    + (if $vis == "" then {} else {visibility: ($vis | fromjson)} end)' \
+    "$findings" > "$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 600 "$tmp"
+  mv -f "$tmp" "$findings"
+  _audit_set_agent research "$findings" || return 1
+  record_visibility_snapshot "$findings" claude-panel || return 1
+  local n aeo summary
+  n="$(jq '.findings | length' "$findings")"
+  aeo="$(jq '[.findings[] | select(.kind=="aeo")] | length' "$findings")"
+  log_info "research: $n finding(s) · aeo $aeo · sources: $(jq -r '.sources_used | join(", ")' "$findings")"
+  summary="$(visibility_summary_line claude-panel)"
+  if [[ -n "$summary" ]]; then
+    log_info "$summary"
+  else
+    log_skip "no AI visibility data (no prompts file or no panel answers)"
+  fi
+}
+
+_run_research_ubersuggest() {
   _invoke_agent research "" "$AGENT_OUTPUTS/findings.json" || return 1
   jq -e '.findings | type == "array"' "$AGENT_OUTPUTS/findings.json" >/dev/null \
     || return 1
@@ -341,13 +415,13 @@ run_research_agent() {
       return 1
     }
   _audit_set_agent research "$AGENT_OUTPUTS/findings.json" || return 1
-  record_visibility_snapshot "$AGENT_OUTPUTS/findings.json" || return 1
+  record_visibility_snapshot "$AGENT_OUTPUTS/findings.json" ubersuggest || return 1
   local findings tools aeo visibility
   findings="$(jq '.findings | length' "$AGENT_OUTPUTS/findings.json")"
   aeo="$(jq '[.findings[] | select(.kind=="aeo")] | length' "$AGENT_OUTPUTS/findings.json")"
   tools="$(jq -r '.tools_used | join(", ")' "$AGENT_OUTPUTS/findings.json")"
   log_info "research: $findings finding(s) · aeo $aeo · tools: $tools"
-  visibility="$(visibility_summary_line)"
+  visibility="$(visibility_summary_line ubersuggest)"
   if [[ -n "$visibility" ]]; then
     log_info "$visibility"
   else
@@ -638,7 +712,7 @@ run_fix_agent() {
 run_agentic_workflow() {
   _write_agent_runtime_config || return 1
   init_agent_audit || return 1
-  log_info "agent: Ubersuggest researcher (MCP only)"
+  log_info "research source: ${RESEARCH_SOURCE:-free}"
   run_research_agent || return 1
   log_info "agent: read-only planner"
   run_planning_agent || return 1
