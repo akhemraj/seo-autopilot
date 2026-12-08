@@ -96,7 +96,8 @@ elif [[ "$args" == *"seo-fix"* ]]; then
   echo '"'"'{"changed":["app/.build_ok"],"summary":"fixed"}'"'"'
 fi'
   make_mock gitleaks "exit 0"
-  make_mock docker 'mount=""
+  make_mock docker '[[ "$1" == info ]] && exit 0
+mount=""
 prev=""
 for arg in "$@"; do
   [[ "$prev" == "-v" && -z "$mount" ]] && mount="${arg%%:*}"
@@ -640,4 +641,24 @@ IMPL
   assert_eq "$([[ $(wc -c < "$AGENT_OUTPUTS/pb.json") -le 400000 ]] && echo y)" "y" "trimmed prompt data under cap"
   assert_eq "$(jq -r '.crawl.pages[0].url' "$AGENT_OUTPUTS/pb.json")" "https://demo.com/0" "homepage kept first"
   assert_eq "$(jq '.crawl.site.truncated_pages > 0' "$AGENT_OUTPUTS/pb.json")" "true" "truncated_pages set"
+)
+
+# Docker Desktop down at the build gate: the run starts it, builds, and quits it at exit.
+( setup_site
+  st="$(mktemp)"; echo 0 > "$st"; app="$(mktemp -d)"
+  make_mock docker 'if [[ "$1" == info ]]; then n=$(cat '"$st"'); echo $((n+1)) > '"$st"'; [ "$n" -ge 1 ]; exit; fi
+mount=""
+prev=""
+for arg in "$@"; do
+  [[ "$prev" == "-v" && -z "$mount" ]] && mount="${arg%%:*}"
+  prev="$arg"
+done
+cmd="${*: -1}"
+( cd "$mount" && bash -c "$cmd" )'
+  make_mock open 'exit 0'; make_mock osascript 'exit 0'; make_mock sleep 'exit 0'
+  out="$(DOCKER_APP="$app" SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo --dry-run 2>&1)"
+  assert_contains "$(mock_calls open)" "-g -a $app" "run launches Docker Desktop when the engine is down"
+  assert_contains "$out" "started Docker Desktop" "run logs the Docker start"
+  assert_contains "$(mock_calls osascript)" 'quit app "Docker"' "run quits Docker Desktop it started"
+  assert_contains "$out" "isolated build passed" "build gate passes after Docker starts"
 )

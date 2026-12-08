@@ -25,6 +25,7 @@ EOF
   assert_eq "$BUILD_CMD" "yarn build" "defaults BUILD_CMD"
   assert_eq "$DEPENDENCY_CMD" "auto" "defaults DEPENDENCY_CMD to auto"
   assert_eq "$RESEARCH_SOURCE" "free" "defaults RESEARCH_SOURCE to free"
+  assert_eq "$DOCKER_AUTOSTART" "1" "defaults DOCKER_AUTOSTART to 1"
   assert_eq "$BRAND_NAMES" "demo.com|demo" "defaults BRAND_NAMES to DOMAIN|label"
   assert_eq "$BRAND_NAMES_DEFAULTED" "1" "flags defaulted BRAND_NAMES"
   assert_eq "$CRAWL_MAX_PAGES" "50" "defaults CRAWL_MAX_PAGES"
@@ -59,6 +60,18 @@ EOF
   echo 'RESEARCH_SOURCE="semrush"' >> "$SEO_AUTOPILOT_HOME/sites/demo.conf"
   TESTS_RUN=$((TESTS_RUN + 1))
   if load_profile demo 2>/dev/null; then fail "unknown RESEARCH_SOURCE accepted"; else pass "rejects unknown RESEARCH_SOURCE"; fi
+)
+( setup_profile_home
+  source "$PROFILE_SH"
+  echo 'DOCKER_AUTOSTART="yes"' >> "$SEO_AUTOPILOT_HOME/sites/demo.conf"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if load_profile demo 2>/dev/null; then fail "DOCKER_AUTOSTART=yes accepted"; else pass "rejects DOCKER_AUTOSTART other than 0/1"; fi
+)
+( setup_profile_home
+  source "$PROFILE_SH"
+  echo 'DOCKER_AUTOSTART="0"' >> "$SEO_AUTOPILOT_HOME/sites/demo.conf"
+  load_profile demo
+  assert_eq "$DOCKER_AUTOSTART" "0" "profile can disable DOCKER_AUTOSTART"
 )
 ( setup_profile_home
   source "$PROFILE_SH"
