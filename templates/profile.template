@@ -20,6 +20,8 @@ BUILD_ISOLATION="docker"
 BUILD_IMAGE="node:22-bookworm"
 BUILD_MEMORY="2g"
 BUILD_CPUS="2"
+# 1 = start Docker Desktop for the build gate if it is not running, and quit it after the run
+DOCKER_AUTOSTART="1"
 PR_LABELS="seo,automated"
 PR_REVIEWERS=""
 # NOTES reaches every edit agent verbatim. The best AEO notes state: the exact

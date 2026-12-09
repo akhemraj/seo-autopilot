@@ -15,6 +15,7 @@ source "$SEO_AUTOPILOT_HOME/lib/git_ops.sh"
 source "$SEO_AUTOPILOT_HOME/lib/pr.sh"
 source "$SEO_AUTOPILOT_HOME/lib/workspace.sh"
 source "$SEO_AUTOPILOT_HOME/lib/security.sh"
+source "$SEO_AUTOPILOT_HOME/lib/docker.sh"
 source "$SEO_AUTOPILOT_HOME/lib/visibility.sh"
 source "$SEO_AUTOPILOT_HOME/lib/collect.sh"
 source "$SEO_AUTOPILOT_HOME/lib/agents.sh"
@@ -51,7 +52,7 @@ on_error() {
   exit "$rc"
 }
 trap on_error ERR
-trap cleanup_agent_workspace EXIT
+trap 'docker_stop_if_started; cleanup_agent_workspace' EXIT
 
 load_profile "$SLUG"
 export GH_TOKEN
@@ -136,6 +137,7 @@ log_step "[4/8] Isolated build gate"
 DRAFT=0
 BUILD_FAILED=0
 BUILD_LOG="$AGENT_OUTPUTS/build.log"
+[[ -z "${BUILD_CMD:-}" ]] || docker_ensure_running || true
 if [[ -z "${BUILD_CMD:-}" ]]; then
   log_skip "no BUILD_CMD set — skipping build validation"
 elif run_isolated_build_cycle "$AGENT_WORKSPACE" > "$BUILD_LOG" 2>&1; then

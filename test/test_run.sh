@@ -96,7 +96,8 @@ elif [[ "$args" == *"seo-fix"* ]]; then
   echo '"'"'{"changed":["app/.build_ok"],"summary":"fixed"}'"'"'
 fi'
   make_mock gitleaks "exit 0"
-  make_mock docker 'mount=""
+  make_mock docker '[[ "$1" == info ]] && exit 0
+mount=""
 prev=""
 for arg in "$@"; do
   [[ "$prev" == "-v" && -z "$mount" ]] && mount="${arg%%:*}"
@@ -640,4 +641,51 @@ IMPL
   assert_eq "$([[ $(wc -c < "$AGENT_OUTPUTS/pb.json") -le 400000 ]] && echo y)" "y" "trimmed prompt data under cap"
   assert_eq "$(jq -r '.crawl.pages[0].url' "$AGENT_OUTPUTS/pb.json")" "https://demo.com/0" "homepage kept first"
   assert_eq "$(jq '.crawl.site.truncated_pages > 0' "$AGENT_OUTPUTS/pb.json")" "true" "truncated_pages set"
+)
+
+# Docker Desktop down at the build gate: the run starts it, builds, and quits it at exit.
+( setup_site
+  st="$(mktemp)"; echo 0 > "$st"; app="$(mktemp -d)"
+  make_mock docker 'if [[ "$1" == info ]]; then n=$(cat '"$st"'); echo $((n+1)) > '"$st"'; [ "$n" -ge 1 ]; exit; fi
+mount=""
+prev=""
+for arg in "$@"; do
+  [[ "$prev" == "-v" && -z "$mount" ]] && mount="${arg%%:*}"
+  prev="$arg"
+done
+cmd="${*: -1}"
+( cd "$mount" && bash -c "$cmd" )'
+  # Fake only the Docker wait (SLEEP); the run's progress ticker must keep the real sleep.
+  make_mock open 'exit 0'; make_mock osascript 'exit 0'; make_mock docker_wait_sleep 'exit 0'
+  out="$(DOCKER_APP="$app" SLEEP=docker_wait_sleep SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo --dry-run 2>&1)"
+  assert_contains "$(mock_calls open)" "-g -a $app" "run launches Docker Desktop when the engine is down"
+  assert_contains "$out" "started Docker Desktop" "run logs the Docker start"
+  assert_contains "$(mock_calls osascript)" 'quit app "Docker"' "run quits Docker Desktop it started"
+  assert_contains "$out" "isolated build passed" "build gate passes after Docker starts"
+)
+
+# Report agent: the file is pre-created; an untouched placeholder is dropped with a loud warning.
+( source "$HOME_DIR/lib/log.sh"; source "$HOME_DIR/lib/workspace.sh"; source "$HOME_DIR/lib/agents.sh"
+  GIT=git; SEO_RUN_DATE=2026-12-09
+  AGENT_WORKSPACE="$(mktemp -d)"; AGENT_OUTPUTS="$(mktemp -d)"
+  ( cd "$AGENT_WORKSPACE" && git init -q && echo a > a.txt && git add -A && git -c user.email=t@t -c user.name=t commit -qm base )
+  _audit_set_agent() { :; }; validate_agent_workspace() { :; }
+  rpt="$AGENT_WORKSPACE/tasks/seo/reports/$SEO_RUN_DATE.md"
+
+  _invoke_agent() { assert_contains "$(cat "$rpt")" "report placeholder" "report file exists before the agent runs"
+    echo '{"written":"none","summary":"Write was denied"}' > "$3"; }
+  out="$(run_report_agent 2>&1; echo "rc=$?")"
+  assert_contains "$out" "report NOT written — agent said: Write was denied" "unwritten report warns with the agent's reason"
+  assert_contains "$out" "rc=0" "unwritten report does not fail the run"
+  assert_eq "$([ -e "$rpt" ] && echo exists || echo gone)" "gone" "placeholder removed when the agent wrote nothing"
+
+  _invoke_agent() { printf '# SEO report\n\nreal content\n' > "$rpt"; echo '{"written":"x","summary":"ok"}' > "$3"; }
+  run_report_agent >/dev/null 2>&1
+  assert_eq "$(git -C "$AGENT_WORKSPACE" log -1 --format=%s)" "seo(report): $SEO_RUN_DATE findings and changes" "written report is committed"
+
+  _invoke_agent() { return 1; }
+  rm -rf "$AGENT_WORKSPACE/tasks/seo/reports/2026-12-10.md"; SEO_RUN_DATE=2026-12-10
+  run_report_agent >/dev/null 2>&1 && fail "failed report agent returned 0" || pass "failed report agent returns non-zero"
+  TESTS_RUN=$((TESTS_RUN + 1))
+  assert_eq "$([ -e "$AGENT_WORKSPACE/tasks/seo/reports/2026-12-10.md" ] && echo exists || echo gone)" "gone" "placeholder removed when the agent fails"
 )

@@ -95,7 +95,7 @@ _dependency_install_command() {
   elif [[ -f "$tree/pnpm-lock.yaml" ]]; then
     printf '%s' 'corepack pnpm install --frozen-lockfile --ignore-scripts'
   elif [[ -f "$tree/yarn.lock" ]]; then
-    printf '%s' 'case "$(corepack yarn --version)" in 1.*) corepack yarn install --frozen-lockfile --ignore-scripts ;; *) corepack yarn install --immutable --mode=skip-build ;; esac'
+    printf '%s' 'case "$(corepack yarn --version)" in 1.*) corepack yarn install --frozen-lockfile --ignore-scripts --network-timeout 600000 ;; *) corepack yarn install --immutable --mode=skip-build ;; esac'
   elif [[ -f "$tree/package-lock.json" || -f "$tree/npm-shrinkwrap.json" ]]; then
     printf '%s' 'npm ci --ignore-scripts'
   elif [[ -f "$tree/package.json" ]]; then
@@ -104,6 +104,9 @@ _dependency_install_command() {
   fi
 }
 
+# Package-manager caches live in the disposable workspace (disk-backed, removed by
+# cleanup_build_workspace's git clean), not in the 256 MB /tmp tmpfs that is HOME:
+# real projects' dependency caches exceed it and installs fail with ENOSPC.
 _isolated_container() {
   local tree="$1" network="$2" command="$3"
   [[ "${BUILD_ISOLATION:-docker}" == "docker" ]] || {
@@ -125,6 +128,9 @@ _isolated_container() {
     --tmpfs /tmp:rw,noexec,nosuid,size=256m \
     --user "$(id -u):$(id -g)" \
     -e HOME=/tmp \
+    -e YARN_CACHE_FOLDER=/workspace/.seo-build-cache/yarn \
+    -e npm_config_cache=/workspace/.seo-build-cache/npm \
+    -e npm_config_store_dir=/workspace/.seo-build-cache/pnpm-store \
     -v "$tree:/workspace:rw" \
     -v "$tree/.git:/workspace/.git:ro" \
     -w /workspace \

@@ -2,7 +2,11 @@
 set -euo pipefail
 
 create_agent_workspace() {
-  AGENT_RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/seo-autopilot.${SLUG}.XXXXXX")"
+  # Resolve the temp root physically (macOS /var -> /private/var) so the paths
+  # agents see match their permission rules, which are anchored at the real cwd.
+  local tmp_root
+  tmp_root="$(cd "${TMPDIR:-/tmp}" && pwd -P)" || return 1
+  AGENT_RUN_DIR="$(mktemp -d "$tmp_root/seo-autopilot.${SLUG}.XXXXXX")"
   chmod 700 "$AGENT_RUN_DIR"
   AGENT_WORKSPACE="$AGENT_RUN_DIR/workspace"
   AGENT_OUTPUTS="$AGENT_RUN_DIR/outputs"

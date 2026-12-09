@@ -419,6 +419,7 @@ Native Windows shells are not supported; run the Bash workflow inside WSL2.
 | `BUILD_ISOLATION` | `docker` | Must remain `docker`; host execution of agent-written code is refused. |
 | `BUILD_IMAGE` | `node:22-bookworm` | Base image used for dependency preparation and the networkless build. Override it when the project needs additional system packages. |
 | `BUILD_MEMORY` / `BUILD_CPUS` | `2g` / `2` | Container resource limits. |
+| `DOCKER_AUTOSTART` | `1` | If the Docker engine is down when the build gate starts, launch Docker Desktop in the background (waits up to 3 min), and quit it when the run ends. Docker that was already running is left alone. `0` disables this. |
 | `PR_LABELS` | `seo,automated` | Comma-separated PR labels. |
 | `PR_REVIEWERS` | *empty* | Reserved reviewer list (stored, not yet auto-applied). |
 | `NOTES` | *empty* | Site-specific instructions passed verbatim to every edit agent. For AEO, state the exact brand string, the named author/reviewer, which published numbers may be quoted (and that nothing else may be invented), competitors that may be named fairly, and the priority prompts to answer. |

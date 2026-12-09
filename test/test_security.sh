@@ -135,3 +135,23 @@ EOF
     pass "dependency/build artifacts are removed before agents and final scans"
   fi
 )
+
+# Package caches go to the disk-backed workspace, not the small /tmp tmpfs.
+( source "$ROOT/lib/security.sh"; setup_mocks
+  make_mock docker 'exit 0'
+  tree="$(mktemp -d)"
+  _isolated_container "$tree" none "yarn build"
+  args="$(mock_calls docker)"
+  assert_contains "$args" "YARN_CACHE_FOLDER=/workspace/.seo-build-cache/yarn" "yarn cache is on the workspace volume"
+  assert_contains "$args" "npm_config_cache=/workspace/.seo-build-cache/npm" "npm cache is on the workspace volume"
+  assert_contains "$args" "npm_config_store_dir=/workspace/.seo-build-cache/pnpm-store" "pnpm store is on the workspace volume"
+  assert_contains "$args" "--read-only" "container stays read-only"
+  assert_contains "$args" "--network none" "build network stays disabled"
+)
+
+# Yarn 1 installs get a long network timeout (large tarballs time out at the 30s default under Docker Desktop).
+( source "$ROOT/lib/security.sh"
+  tree="$(mktemp -d)"; touch "$tree/yarn.lock"
+  cmd="$(DEPENDENCY_CMD=auto _dependency_install_command "$tree")"
+  assert_contains "$cmd" "--frozen-lockfile --ignore-scripts --network-timeout 600000" "yarn 1 install uses a 10-minute network timeout"
+)
