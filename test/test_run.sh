@@ -655,8 +655,9 @@ for arg in "$@"; do
 done
 cmd="${*: -1}"
 ( cd "$mount" && bash -c "$cmd" )'
-  make_mock open 'exit 0'; make_mock osascript 'exit 0'; make_mock sleep 'exit 0'
-  out="$(DOCKER_APP="$app" SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo --dry-run 2>&1)"
+  # Fake only the Docker wait (SLEEP); the run's progress ticker must keep the real sleep.
+  make_mock open 'exit 0'; make_mock osascript 'exit 0'; make_mock docker_wait_sleep 'exit 0'
+  out="$(DOCKER_APP="$app" SLEEP=docker_wait_sleep SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo --dry-run 2>&1)"
   assert_contains "$(mock_calls open)" "-g -a $app" "run launches Docker Desktop when the engine is down"
   assert_contains "$out" "started Docker Desktop" "run logs the Docker start"
   assert_contains "$(mock_calls osascript)" 'quit app "Docker"' "run quits Docker Desktop it started"
