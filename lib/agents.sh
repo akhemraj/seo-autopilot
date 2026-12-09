@@ -514,11 +514,33 @@ run_category_agents() {
   done
 }
 
+REPORT_PLACEHOLDER="<!-- seo-autopilot: report placeholder, replace this whole file -->"
+
 run_report_agent() {
-  _invoke_agent report "Read,Grep,Glob,Edit,Write" "$AGENT_OUTPUTS/report.json" || return 1
+  local expected="tasks/seo/reports/$SEO_RUN_DATE.md" placeholder=0
+  # Create the report file up front so the agent only edits an existing file;
+  # a run once lost its report because creating a new file was denied.
+  if [[ ! -e "$AGENT_WORKSPACE/$expected" ]]; then
+    mkdir -p "$(dirname "$AGENT_WORKSPACE/$expected")"
+    printf '%s\n' "$REPORT_PLACEHOLDER" > "$AGENT_WORKSPACE/$expected"
+    placeholder=1
+  fi
+  _invoke_agent report "Read,Grep,Glob,Edit,Write" "$AGENT_OUTPUTS/report.json" || {
+    [[ "$placeholder" -eq 0 ]] || rm -f "$AGENT_WORKSPACE/$expected"
+    return 1
+  }
   _audit_set_agent report "$AGENT_OUTPUTS/report.json" || return 1
+  if [[ ! -s "$AGENT_WORKSPACE/$expected" ]] || grep -qF "$REPORT_PLACEHOLDER" "$AGENT_WORKSPACE/$expected"; then
+    if [[ "$placeholder" -eq 1 ]]; then
+      rm -f "$AGENT_WORKSPACE/$expected"
+    else
+      $GIT -C "$AGENT_WORKSPACE" checkout -q -- "$expected" 2>/dev/null || rm -f "$AGENT_WORKSPACE/$expected"
+    fi
+    log_warn "report NOT written — agent said: $(jq -r '.summary // "no summary"' "$AGENT_OUTPUTS/report.json" 2>/dev/null | cut -c1-300)"
+    return 0
+  fi
   if agent_workspace_has_changes; then
-    local changed expected="tasks/seo/reports/$SEO_RUN_DATE.md"
+    local changed
     changed="$($GIT -C "$AGENT_WORKSPACE" status --porcelain --untracked-files=all | sed 's/^...//')"
     [[ "$changed" == "$expected" ]] || {
       log_err "report agent may write only $expected"
