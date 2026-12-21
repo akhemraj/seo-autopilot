@@ -689,3 +689,19 @@ cmd="${*: -1}"
   TESTS_RUN=$((TESTS_RUN + 1))
   assert_eq "$([ -e "$AGENT_WORKSPACE/tasks/seo/reports/2026-12-10.md" ] && echo exists || echo gone)" "gone" "placeholder removed when the agent fails"
 )
+
+# A page fetch that fails inside a command substitution (curl 56: connection reset)
+# must not set off the run's ERR trap in that subshell: no false "run failed".
+( free_site
+  make_mock curl "for a in \"\$@\"; do [[ \"\$a\" == https://demo.com/a ]] && exit 56; done
+MOCK_LOG=\"$MOCK_LOG\" exec bash \"$MOCK_BIN/curl_free.sh\" \"\$@\""
+  TESTS_RUN=$((TESTS_RUN + 1))
+  if SEO_AUTOPILOT_HOME="$SEO_AUTOPILOT_HOME" bash "$RUN" demo --dry-run >/dev/null 2>&1; then
+    pass "run survives a page fetch that fails with curl 56"
+  else
+    fail "run failed on a single page fetch failure"
+  fi
+  run_log="$(cat "$(find "$SEO_AUTOPILOT_HOME/logs/demo" -name '*.log' -print -quit)")"
+  assert_not_contains "$run_log" "run failed" "a handled fetch failure logs no false 'run failed'"
+  assert_contains "$run_log" "collect crawl: ok" "crawl still succeeds with one failed page"
+)

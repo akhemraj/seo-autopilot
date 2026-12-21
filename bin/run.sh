@@ -40,6 +40,10 @@ md_init "$MDLOG"
 
 on_error() {
   local rc=$?
+  # set -E hands this trap to every subshell, and bash 3.2 runs it there even
+  # when the caller guards the subshell (out="$(curl …)" || rc=$?). Only the
+  # main shell may report a run failure; a subshell just passes its rc back.
+  (( BASH_SUBSHELL > 0 )) && exit "$rc"
   if [[ -n "${TICKER_PID:-}" ]]; then
     kill "$TICKER_PID" 2>/dev/null || true
     wait "$TICKER_PID" 2>/dev/null || true
